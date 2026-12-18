@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from open_security_agent.engagement import Engagement
+from open_security_agent.engagement import Engagement, host_of
 from open_security_agent.orchestrator import Orchestrator, _oracle_for
 
 
@@ -85,11 +85,12 @@ class LoopSafetyTest(Harness):
 
     def test_out_of_scope_candidate_never_becomes_active(self):
         self.o.run(sources=["n.jsonl"], export_base=self.base, approver=self.approver())
-        targets = [self.e._asset(i["asset_id"])["value"] for i in self.e.doc["intents"]
-                   if i["asset_id"] and i["gate"] != "passive"]
-        self.assertTrue(all("evil.example.net" not in t for t in targets))
-        # the out-of-scope candidate is still recorded as a fact, for the report
-        self.assertTrue(any("evil.example.net" in f["statement"] for f in self.e.doc["facts"]))
+        active_hosts = {host_of(self.e._asset(i["asset_id"])["value"]) for i in self.e.doc["intents"]
+                        if i["asset_id"] and i["gate"] != "passive"}
+        self.assertNotIn("evil.example.net", active_hosts)
+        # the out-of-scope candidate is still recorded as a fact (on its asset), for the report
+        out_of_scope = {a["id"] for a in self.e.doc["assets"] if host_of(a["value"]) == "evil.example.net"}
+        self.assertTrue(out_of_scope and any(f["asset_id"] in out_of_scope for f in self.e.doc["facts"]))
 
     def test_full_loop_to_goal_proven_with_confirmation(self):
         self.o.run(sources=["n.jsonl"], export_base=self.base, approver=self.approver())
