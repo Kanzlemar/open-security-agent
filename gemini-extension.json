@@ -1,6 +1,6 @@
 {
   "name": "open-security-agent",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Review security changes with your coding agent. Compare local assessments, check the evidence behind fixes and track unresolved risks through deployment.",
   "contextFileName": "GEMINI.md"
 }

@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Review security changes with your coding agent. Compare local assessments, check the evidence behind fixes and track unresolved risks through deployment.",
-    "version": "0.17.0",
+    "version": "0.18.0",
     "homepage": "https://opensec.bernardoiannini.com/"
   },
   "plugins": [
@@ -14,7 +14,7 @@
       "name": "open-security-agent",
       "source": "./",
       "description": "Review security changes with your coding agent. Compare local assessments, check the evidence behind fixes and track unresolved risks through deployment.",
-      "version": "0.17.0",
+      "version": "0.18.0",
       "author": {
         "name": "Bernardo Araújo Iannini",
         "url": "https://github.com/iannini25"

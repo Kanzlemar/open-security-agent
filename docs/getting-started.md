@@ -10,7 +10,7 @@ For an existing service, start with the [production review checklist](production
 pip install "open-security-agent[yaml]"
 ```
 
-The `yaml` extra lets the Kubernetes checks read YAML through PyYAML; the Sigma check also has a built-in reader. To try the tool without installing it, prefix any command with `uvx open-security-agent@0.17.0`.
+The `yaml` extra lets the Kubernetes checks read YAML through PyYAML; the Sigma check also has a built-in reader. To try the tool without installing it, prefix any command with `uvx open-security-agent@0.18.0`.
 
 ## 2. Read the contract and assess the checkout
 
@@ -34,7 +34,7 @@ The fixes report shows the fix rate, what was fixed (with the evidence that the 
 ## 4. Bring the security team into your coding agent
 
 ```sh
-uvx open-security-agent@0.17.0 install --client all --project .
+uvx open-security-agent@0.18.0 install --client all --project .
 ```
 
 Then ask your agent to use the `cybersec-discovery` skill and lead a Red Team review. The installer writes skills, agent definitions and client rules without overwriting files you changed. See the [agent setup guide](clients.md) for each client.

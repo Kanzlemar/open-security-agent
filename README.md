@@ -41,7 +41,7 @@ open-security-agent assess --scope ./my-app --out ./reports/after --name "My App
 open-security-agent fixes-report --before reports/before/assessment.json --after reports/after/assessment.json --out reports/fixes-report.html
 ```
 
-`--manual` is optional: a markdown checklist of what the reviewers confirmed and fixed by hand (`- [x] M1 | medium | path:line | title | commit`), so the fix rate counts manual work next to what the analyzers verified. When the project authorizes through its own helpers (`requireOwner`, `denyUnlessAdmin`), `route-audit` learns them from the code; add names it cannot see with `--guards name1,name2` or `.osa.toml`.
+`--manual` is optional: a markdown checklist of what the reviewers confirmed and fixed by hand (`- [x] M1 | medium | path:line | title | commit`), so the fix rate counts manual work next to what the analyzers verified. When the project authorizes through its own helpers (`requireOwner`, `denyUnlessAdmin`), `route-audit` learns them from the code; add names it cannot see with `--guards name1,name2` or `.osa.toml`. The data libraries are read from manifests and imports, so a call is judged by the library it belongs to; declare one the scan cannot see with `--libraries` and a developer-only Compose file with `--local-dev` (both also in `.osa.toml`). The code analyzers read 50,000 source files by default; `--max-source-files` raises that.
 
 | Findings report | Fixes report |
 | --- | --- |
@@ -55,11 +55,11 @@ Each report is one self-contained HTML file in the project's design, plus a PDF 
 | Analyzer | Finds |
 | --- | --- |
 | `route-audit` | Routes that change data or reach a record by ID with no authorization check while their neighbours have one — the broken-access-control class (IDOR, BOLA) a flat scan misses. The project's own guards are learned from the code: a function that reads the caller's identity and answers 401/403, or calls one, guards every route that calls it, and a Next.js `middleware.ts` matcher counts as app-level protection. High is kept for a write that never reads identity. Python via `ast`; Express, NestJS, Next.js, Go (net/http, chi, gin, echo) and Spring structurally. |
-| `taint-slice` | Request data, route parameters and AI-tool arguments that reach SQL, NoSQL (`$where` and raw request filters), shell commands, `eval`/`vm`, unsafe deserialization, outbound HTTP, file paths or templates — across functions in Python and JavaScript/TypeScript. A sanitizer only counts for the category it neutralises. |
+| `taint-slice` | Request data, route parameters and AI-tool arguments that reach SQL, NoSQL (`$where` and raw request filters), shell commands, `eval`/`vm`, unsafe deserialization, outbound HTTP, file paths or templates — across functions in Python and JavaScript/TypeScript. A sanitizer only counts for the category it neutralises. Data sinks follow the project's library: a query-builder `.where('id', value)` is a bound parameter and only SQL text built from request data is reported; a document query is reported only where a document database is in use. What that rules out is counted under `not_applicable`. |
 | `crypto-inventory` | Private keys in the repository, disabled TLS verification, unsafe JWT settings, weak keys and algorithms, and RSA/ECC/DH that needs a post-quantum migration (NIST IR 8547). |
 | `review-manifests` | Kubernetes workloads and cluster objects in JSON or YAML: privileged containers, privilege escalation, root users, host mounts and ports, wildcard RBAC, Secrets and Service exposure. `--image-digests` also flags images pinned by tag instead of digest, and `--readonly-root` containers without `readOnlyRootFilesystem: true`. |
 | `dockerfile` | The final stage of every Dockerfile: a build with no `USER`, `USER root`, `ADD` from a remote URL, a base image with no tag or `:latest`, `curl`/`wget` piped into a shell, and a Node, Python, Go, Ruby or PHP runtime past (or within 120 days of) its upstream end of life. `--image-digests` also flags a tag without a digest. |
-| `compose` | Docker Compose services: privileged mode, a mounted Docker socket, host networking, no `no-new-privileges` or `cap_drop`, credentials written in `command` or `environment` (named, never echoed), database ports published on every interface, unpinned images and writable key mounts. |
+| `compose` | Docker Compose services: privileged mode, a mounted Docker socket, host networking, no `no-new-privileges` or `cap_drop`, credentials written in `command` or `environment` (named, never echoed), database ports published on every interface, unpinned images and writable key mounts. A file named or declared as local development keeps its secret and port findings at low, with the reason. |
 | `edge-config` | nginx: a real-IP header trusted from public ranges without an authenticated origin (any tenant of the same CDN chooses the client IP), IP allowlists that depend on it, TLS 1.0/1.1, no hybrid post-quantum group (`X25519MLKEM768`), session tickets without key rotation, missing HSTS and directory listing. Includes are reported at their own file and line. |
 | `skill-audit` | AI-agent skills, rules and MCP configuration: download-and-run steps, hidden instructions and Unicode, unpinned launchers, credential harvesting. A skill mirrored in `.claude/` and `.agents/` is audited once; a pattern named in warning prose is kept at low; files identical to this package are skipped. |
 | `agent-config` | Agent harness configuration parsed as data — Claude, Cursor, VS Code, Gemini, OpenCode and Codex: hooks that download, decode or inline code; permission bypass and unscoped allow rules; model API redirection; MCP servers from unpinned packages or over plain HTTP; credentials in configuration, named by key only. `--baseline` lists hooks and servers changed since review. |
@@ -75,17 +75,17 @@ Open your project in Antigravity, Claude Code, Codex, Cursor, Windsurf, GitHub C
 
 | Coding agent | Install |
 | --- | --- |
-| **All supported layouts** | `uvx open-security-agent@0.17.0 install --client all --project .` |
+| **All supported layouts** | `uvx open-security-agent@0.18.0 install --client all --project .` |
 | **Claude Code** | `/plugin marketplace add iannini25/open-security-agent` then `/plugin install open-security-agent@open-security-agent` |
-| **Antigravity** | `git clone --branch v0.17.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
+| **Antigravity** | `git clone --branch v0.18.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
 | **Gemini CLI** | `gemini extensions install https://github.com/iannini25/open-security-agent` |
-| **Codex** | `uvx open-security-agent@0.17.0 install --client codex --project .` |
-| **Cursor** | `uvx open-security-agent@0.17.0 install --client cursor --project .` |
-| **Windsurf** | `uvx open-security-agent@0.17.0 install --client windsurf --project .` |
-| **GitHub Copilot** | `uvx open-security-agent@0.17.0 install --client copilot --project .` |
-| **OpenCode / DeepSeek** | `uvx open-security-agent@0.17.0 install --client opencode --project .` (or `--client deepseek`) |
+| **Codex** | `uvx open-security-agent@0.18.0 install --client codex --project .` |
+| **Cursor** | `uvx open-security-agent@0.18.0 install --client cursor --project .` |
+| **Windsurf** | `uvx open-security-agent@0.18.0 install --client windsurf --project .` |
+| **GitHub Copilot** | `uvx open-security-agent@0.18.0 install --client copilot --project .` |
+| **OpenCode / DeepSeek** | `uvx open-security-agent@0.18.0 install --client opencode --project .` (or `--client deepseek`) |
 
-These commands install version 0.17.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.17.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
+These commands install version 0.18.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.18.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
 
 The checkout contains 10 skills and 162 notes across 23 domains. The local MCP server exposes 33 tools. The [standards index](docs/standards-coverage.md) covers the knowledge directory. The search catalog also includes architecture notes. See [the client guide](docs/clients.md) for available layouts and [client validation](docs/validation.md) for tested capabilities.
 
@@ -143,23 +143,24 @@ The analysis commands read local files inside a declared `--scope`, never run th
 | Knowledge base | `search`, `retrieve`, `list`, `index` |
 | Setup and demos | `install`, `demo`, `replay-demo` |
 
-Try it without installing anything else: `uvx open-security-agent@0.17.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
+Try it without installing anything else: `uvx open-security-agent@0.18.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
 
 ![Manifest retest for invoice-worker. Both privileged mode and privilege escalation changed from true to false.](assets/retest.png)
 
 ## What was measured
 
-### Three production reviews
+### Production reviews
 
-The project owners reported these results from private deployments. The figures describe the stated versions and review criteria. The original customer data stays private.
+The project owners, and in the last row an outside engineer, reported these results from private deployments. The figures describe the stated versions and review criteria. The original customer data stays private.
 
 | System | First pass | What changed in the review process |
 | --- | --- | --- |
 | [Five-application monorepo](docs/case-studies/first-production-pilot.md) · 0.13.0 | Reviewers confirmed 23 of 28 candidates. All 23 were in the agent configuration or tooling. | Track application and agent findings separately. Require direct evidence for deployed services. |
 | [Multi-tenant SaaS](docs/case-studies/pilots-2-and-3.md) · 0.15.0 | Reviewers marked 65 of 77 candidates as non-actionable. | Check framework behavior and report incomplete analysis before interpreting totals. |
 | [Payments platform](docs/case-studies/pilots-2-and-3.md) · 0.16.0 | 236 of 237 candidates were non-actionable as originally stated. Reviewers recorded about 30 fixes across the broader review. | Preserve manual decisions alongside automated results and record which checks were repeated. |
+| [Large system, outside reviewer](docs/case-studies/outside-review-large-system.md) · 0.17.0 | 373 of 377 high candidates were one pattern, all non-actionable. The run stopped at 3,000 files and was repeated in blocks. | Identify the data library before judging a call. Read a large system in one run, and say which limit stopped a run. |
 
-The follow-up regression tests use synthetic examples. Updated precision on those three private deployments remains unmeasured.
+The follow-up regression tests use synthetic examples. Updated precision on those private deployments remains unmeasured.
 
 ### Published benchmarks
 

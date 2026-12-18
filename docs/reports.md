@@ -36,9 +36,12 @@ To include results from scanners you already run, pass their exports: `--scanner
 | Analyzer | What it looks for |
 | --- | --- |
 | `route-audit` | Routes that change data or reach a record by ID with no authorization check while similar routes next to them have one (Python, Express, NestJS, Next.js). |
-| `taint-slice` | Request data, route parameters and AI-tool arguments that reach SQL, shell commands, `eval`, unsafe deserialization, outbound HTTP, file paths or templates, across functions (Python) and within files (JavaScript/TypeScript). |
+| `taint-slice` | Request data, route parameters and AI-tool arguments that reach SQL, NoSQL, shell commands, `eval`, unsafe deserialization, outbound HTTP, file paths or templates, across functions (Python) and within files (JavaScript/TypeScript). Data sinks are judged by the [library the project uses](#data-libraries). |
 | `crypto-inventory` | Private keys in the repository, disabled TLS checks, unsafe JWT settings, weak keys and algorithms, and cryptography that needs a post-quantum migration. |
 | `review-manifests` | Kubernetes workloads and cluster objects (privileged containers, root users, wildcard RBAC, exposed Secrets). |
+| `dockerfile` | The final stage of each Dockerfile: root user, remote `ADD`, unpinned base image, piped installers, end-of-life runtimes. |
+| `compose` | Docker Compose services: privileged mode, the Docker socket, host networking, written credentials, published database ports. Secret and port findings carry the file's [context](#local-development-files). |
+| `edge-config` | nginx: spoofable real-IP headers, legacy TLS, missing post-quantum group, HSTS and directory listing. |
 | `skill-audit` | AI-agent skills, rules and MCP configuration only (`.claude`, `.cursor`, `skills/`, `AGENTS.md`, `mcp.json`, …): download-and-run steps, hidden instructions, unpinned launchers. |
 | `agent-config` | Agent hooks, permission rules and MCP server definitions parsed as data (Claude, Cursor, VS Code, Gemini, OpenCode, Codex). In a file it parses, its structural rules replace `skill-audit`'s line patterns, so one hook is not counted twice. Credentials are named by key, never by value. |
 | `sigma-check` | Sigma detection rules, when the repository has any. |
@@ -86,6 +89,42 @@ guards = ["requireTenantAdmin", "withOwner"]
 
 The JSON lists the learned and declared guards under `project_guards`, so a reviewer can check what was trusted.
 
+## Data libraries
+
+The same call means different things in different libraries. `query.where('id', value)` binds a parameter in Knex, TypeORM, Sequelize and Kysely; `Model.$where(js)` runs JavaScript in MongoDB; `text.find(x)` in Python is a string search. `taint-slice` therefore identifies the data libraries first, from the manifests in scope (`package.json`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `composer.json`, `go.mod`, `pom.xml`, `build.gradle`, `Gemfile`) and from the imports of the JavaScript/TypeScript and Python files it reads. A file belongs to the nearest folder above it that has a manifest, so each service of a monorepo is judged by its own libraries.
+
+| Call | Reported when |
+| --- | --- |
+| `.where()`, `.andWhere()`, `.having()` of a query builder | SQL text is built from request data (`` .where(`name = '${name}'`) ``), in a project that uses a SQL library. A bound value (`.where('id', id)`, `.where('id = :id', { id })`, `.where({ id })`) is not a finding. |
+| `.whereRaw()`, `.orderByRaw()`, `.havingRaw()` | Request data reaches the SQL text argument. |
+| `.find()`, `.findOne()`, `.updateMany()` and similar | The whole request object is the filter (`findOne(req.body)`), in a project that uses a document database. MongoDB's `$where` with request data is reported wherever it appears. |
+| Python `x.find(...)` | `x` is not text, and the project uses a document database. |
+
+A call that matched and was not reported is counted under `not_applicable`, with the reason and up to five locations, and the reports show the count. When no data library can be identified, for example when one folder of a larger system is scanned alone, the finding is kept at medium with `confidence: needs-validation` instead of being guessed either way. State what the scan cannot see:
+
+```toml
+[stack]
+libraries = ["mongoose", "acme-odm=document-db"]   # name=family for an in-house library
+```
+
+or `--libraries mongoose,acme-odm=document-db`. The families are `document-db`, `sql` and `other-datastore`. `python -m open_security_agent libraries --scope <repo>` prints the inventory on its own, and `assess` records it under `stack`.
+
+## Local development files
+
+A fixed password on a database that only runs on a developer's machine is still worth knowing about, and it is not the finding it would be in a deployed stack. Only the owner knows which Compose file deploys, so the three rules that depend on it (`literal-secret-env`, `secret-in-command`, `database-port-published`) carry a context:
+
+- **local development**: the file's name says so (`docker-compose.dev.yml`, `compose.override.yml`, `docker-compose.test.yml`), it sits in a folder named `dev`, `local`, `tests` or `.devcontainer`, or the owner lists it. The finding stays in the report at low, with the reason and its severity outside that context.
+- **possibly local development**: every service is a stock backing image (database, cache, mail catcher) and nothing is built or deployed from the file. The severity is unchanged and the finding asks the owner to confirm.
+
+A path with production, staging or deploy in it is never inferred to be local, and a development word counts only in the file name or as a whole folder name (`apps/dev-portal/` says nothing). Declare a file that never deploys:
+
+```toml
+[context]
+local_development = ["docker-compose.yml", "docker/dev/**"]
+```
+
+or `--local-dev 'docker-compose.yml,docker/dev/**'`. Other rules (privileged mode, the Docker socket) keep their severity in every context. For a risk the owner accepts in a deployed file, use an [exception](#accepted-risk) instead.
+
 ## Local files and mirrors
 
 Paths excluded by the repository's `.gitignore` files and `.git/info/exclude` are not analyzed; the assessment lists them under `local_only` and the plan names them. `--include-ignored` analyzes them. An agent skill installed in two places (`.claude/skills` and `.agents/skills`) is audited once and the copy is named on its findings; limits count distinct files. A discovery listing cap (`listed-sinks>500`) shortens the sample shown, not the analysis, so it no longer makes a run partial.
@@ -98,6 +137,8 @@ Every report is also written as a PDF next to its HTML or markdown: `findings-re
 
 Each analyzer reads within fixed budgets so a scan always ends. When a budget is reached, the analyzer is marked incomplete and `limits_reached` names it, for example `review-manifests: kubernetes-files>2000`. The command line prints the same list.
 
+- `--max-source-files N` sets how many source files `discover`, `route-audit`, `taint-slice` and `crypto-inventory` each read. The default is 50,000 and the ceiling 1,000,000; the same value is `--max-files` on each command. A run that stops prints how many files it left unread and the value that reads them. An 11,000-file TypeScript repository takes under two minutes on two cores.
+- A cap that drops results names itself in `limits_reached` (`taint-slice: findings>2000`, `crypto-inventory: candidate-rows>50000`). `route-audit` analyzes every route and only shortens the listing.
 - `--max-manifest-files N` raises the Kubernetes file budget. Only files with a `kind` or `apiVersion` key count toward it; `package.json`, translations and CI files are set aside by a byte check.
 - `--max-skill-files N` raises the number of distinct agent skill files read (default 500).
 - `--max-skill-file-kb N` raises the largest agent skill file read. A larger file becomes an `unaudited-large-file` finding to split or pin, not an incomplete scan.

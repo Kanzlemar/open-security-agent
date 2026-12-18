@@ -14,9 +14,9 @@ PyPI never accepts the same version twice, so a fix always ships as a new versio
 ## Verifying a release
 
 ```bash
-pip install open-security-agent==0.17.0
+pip install open-security-agent==0.18.0
 open-security-agent search "SQL injection"
-gh attestation verify open_security_agent-0.17.0-py3-none-any.whl --repo iannini25/open-security-agent
+gh attestation verify open_security_agent-0.18.0-py3-none-any.whl --repo iannini25/open-security-agent
 ```
 
 The last command checks a file downloaded from the GitHub release against its build provenance.

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.18.0 (2026-12-18)
+
+Changes driven by an outside engineer's run of 0.17.0 on a large private system: 439 alerts, 377 high, 373 of
+them one pattern and all false; a 3,000-file limit that forced the run into blocks; and a developer-only database
+password rated like a deployed one. Each root cause is pinned by `tests/test_library_awareness.py`;
+[the case study](docs/case-studies/outside-review-large-system.md) maps them.
+
+### Added
+
+- `libraries` identifies the data libraries a project uses, from manifests (`package.json`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `setup.py`/`setup.cfg`, `composer.json`, `go.mod`, `pom.xml`, `build.gradle`, `Gemfile`) and from JavaScript/TypeScript and Python imports, in three families: `document-db`, `sql` and `other-datastore`. A file belongs to the nearest folder above it with a manifest, so each service of a monorepo is judged by its own libraries. `--libraries name,name=family` and `[stack] libraries` in `.osa.toml` declare what the scan cannot see. `assess` records the inventory under `stack`.
+- `taint-slice` reports SQL injection through a query builder: `.where()`, `.andWhere()`, `.orWhere()`, `.having()` with SQL text built from request data, and `.whereRaw()`, `.orderByRaw()`, `.havingRaw()` and the other raw methods with request data in the SQL argument. TypeORM `manager.query()`, `Sequelize.literal()` and `sql.raw()` join the SQL sinks.
+- `taint-slice` and `assess` report `not_applicable`: calls that matched a data sink and were not reported because the project's data library rules them out, with the reason and up to five locations. The findings report, the PDF and the plan show the data libraries and that count, in English and Portuguese.
+- `compose` gives its secret and port findings a context. A file named as local development (`docker-compose.dev.yml`, `compose.override.yml`, `.devcontainer/`) or listed under `[context] local_development` in `.osa.toml` (or `--local-dev`) keeps them at low with the reason and the severity outside that context. A file that only starts stock backing services is marked `possibly-local-development` at full severity for the owner to confirm. A production, staging or deploy name is never inferred local.
+- `assess --max-source-files`, `--libraries` and `--local-dev`; `--libraries` on `taint-slice`; `--local-dev` on `compose`.
+
+### Fixed
+
+- `taint-slice` no longer reads every `.where()` call as a NoSQL query. A bound query-builder condition (`.where('id', id)`, `.where('id = :id', { id })`, `.where({ id })`) is not a finding. A document-database query is reported for MongoDB's `$where`, or for a raw request object as the filter where a document database is in use. On the reviewer's system this pattern produced 373 false high findings.
+- Python `text.find(x)` is a string search, not a NoSQL query. A filter passed to `find_one` and similar is a document query only where a document database is in use.
+- `discover`, `route-audit`, `taint-slice` and `crypto-inventory` read 50,000 source files by default and up to 1,000,000 with `--max-files`, instead of stopping at 3,000 (5,000 for `crypto-inventory`) and refusing a larger value. `assess` passes one limit to all four. A run that stops prints how many files it left unread and the value that reads them.
+- Caps that dropped results without saying so now mark the run incomplete and name themselves: `taint-slice` kept the first 500 findings and `route-audit` the first 400 (`findings>2000` now). `route-audit` analyzes every route and shortens only the listing (`listing_truncated`), where it used to stop at 2,000 routes.
+- `crypto-inventory` no longer aborts a directory inventory past 4,000 candidates. Counts stay exact, per-candidate rows stop at 50,000 and the run reports `candidate-rows>50000`.
+- The `taint-slice` analysis budget grows with the number of Python files read, so a large repository is not cut short by a budget sized for 3,000 files.
+- The file manifest behind `fixes-report` covers 200,000 files instead of 20,000, so a large repository stays verifiable.
+- A finding with no identified data library is kept at medium with `confidence: needs-validation` and `data_layer.basis: unidentified`, instead of high.
+- The Portuguese HTML report no longer shows English item guidance next to the translated advice.
+
+### Notes
+
+The changes were verified on synthetic reproductions of each root cause, on `evaluation/vuln_benchmark.py` (taint-slice 8 TP / 0 FP / 8 TN / 0 FN with four new library cases) and on public code: on Directus (Knex) 19 false high NoSQL findings became 0, listed under `not_applicable`; on n8n (30,733 JS/TS/Vue files) `taint-slice` read all 15,490 analyzable files where 0.17.0 stopped at 3,000, and `assess` finished complete in under five minutes on two cores; on Juice Shop the 11 findings, including both `$where` injections, are unchanged. They were not re-run on the reviewer's system. `.osa.toml` is now read by one module (`project_config`); `[route-audit] guards` is unchanged. 379 tests.
+
 ## 0.17.0 (2026-12-09)
 
 Changes driven by the third production pilot, where 236 of 237 first-pass candidates were not actionable,

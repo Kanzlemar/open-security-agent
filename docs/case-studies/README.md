@@ -6,6 +6,7 @@ The completed reviews covered a five-application monorepo, a multi-tenant SaaS p
 
 - [Monorepo and server](first-production-pilot.md) shows why the team separated agent permissions, application behavior and host configuration.
 - [SaaS and payments](pilots-2-and-3.md) documents disagreements between the first report and the final review, plus the regression tests added in response.
+- [Large system, outside reviewer](outside-review-large-system.md) records 373 false high findings from one pattern and a 3,000-file limit, with the library-aware sinks and limits that replaced them.
 
 Use the [production checklist](../production-review.md) to record the same decisions on a new release.
 
