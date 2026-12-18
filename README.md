@@ -75,19 +75,19 @@ Open your project in Antigravity, Claude Code, Codex, Cursor, Windsurf, GitHub C
 
 | Coding agent | Install |
 | --- | --- |
-| **All supported layouts** | `uvx open-security-agent@0.18.0 install --client all --project .` |
+| **All supported layouts** | `uvx open-security-agent@0.19.0 install --client all --project .` |
 | **Claude Code** | `/plugin marketplace add iannini25/open-security-agent` then `/plugin install open-security-agent@open-security-agent` |
-| **Antigravity** | `git clone --branch v0.18.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
+| **Antigravity** | `git clone --branch v0.19.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
 | **Gemini CLI** | `gemini extensions install https://github.com/iannini25/open-security-agent` |
-| **Codex** | `uvx open-security-agent@0.18.0 install --client codex --project .` |
-| **Cursor** | `uvx open-security-agent@0.18.0 install --client cursor --project .` |
-| **Windsurf** | `uvx open-security-agent@0.18.0 install --client windsurf --project .` |
-| **GitHub Copilot** | `uvx open-security-agent@0.18.0 install --client copilot --project .` |
-| **OpenCode / DeepSeek** | `uvx open-security-agent@0.18.0 install --client opencode --project .` (or `--client deepseek`) |
+| **Codex** | `uvx open-security-agent@0.19.0 install --client codex --project .` |
+| **Cursor** | `uvx open-security-agent@0.19.0 install --client cursor --project .` |
+| **Windsurf** | `uvx open-security-agent@0.19.0 install --client windsurf --project .` |
+| **GitHub Copilot** | `uvx open-security-agent@0.19.0 install --client copilot --project .` |
+| **OpenCode / DeepSeek** | `uvx open-security-agent@0.19.0 install --client opencode --project .` (or `--client deepseek`) |
 
-These commands install version 0.18.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.18.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
+These commands install version 0.19.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.19.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
 
-The checkout contains 10 skills and 162 notes across 23 domains. The local MCP server exposes 33 tools. The [standards index](docs/standards-coverage.md) covers the knowledge directory. The search catalog also includes architecture notes. See [the client guide](docs/clients.md) for available layouts and [client validation](docs/validation.md) for tested capabilities.
+The checkout contains 11 skills and 164 notes across 23 domains. The local MCP server exposes 33 tools. The [standards index](docs/standards-coverage.md) covers the knowledge directory. The search catalog also includes architecture notes. See [the client guide](docs/clients.md) for available layouts and [client validation](docs/validation.md) for tested capabilities.
 
 ## Meet the team
 
@@ -143,7 +143,7 @@ The analysis commands read local files inside a declared `--scope`, never run th
 | Knowledge base | `search`, `retrieve`, `list`, `index` |
 | Setup and demos | `install`, `demo`, `replay-demo` |
 
-Try it without installing anything else: `uvx open-security-agent@0.18.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
+Try it without installing anything else: `uvx open-security-agent@0.19.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
 
 ![Manifest retest for invoice-worker. Both privileged mode and privilege escalation changed from true to false.](assets/retest.png)
 
@@ -178,8 +178,12 @@ The follow-up regression tests use synthetic examples. Updated precision on thos
 
 The static analyzers read source code; they do not run it. `authz-replay` tests only loopback servers (or an exact `--authorized-host` for local container testing) using benign requests and environment-supplied credentials, and `public-response` sends at most one `HEAD /` request without following redirects. Dynamic dispatch, reflection and Helm templates are not rendered. Confirm each static candidate at its location, cover the fix with a regression test, and test runtime behaviour only within an authorized engagement.
 
+### Authorized offensive engagements
+
+For a black-box engagement, `python -m open_security_agent engagement` keeps the work as a local, auditable record: a dual graph (an asset graph of what exists and an exploration graph of what was tried and why), a content-addressed evidence ledger, and a planner-executor loop that ingests scanner exports, proposes the next step, and proves goals fail-closed. It is the Open Security Agent port of the [ARTEX](https://github.com/BaaRai/ARTEX) methodology (AGPL-3.0), with the autonomy removed: the authorization is a recorded gate (scope, window, rules of engagement), every target-touching step stops for a logged approval, and the tool never connects to a target or runs an exploit itself — a `target_response` never proves a goal, and only a finding with bound proof on an in-scope asset does. See the [engagement guide](docs/engagement.md) and the `cybersec-engagement` skill.
+
 ## Learn more
 
-[Reports guide](docs/reports.md) · [Getting started](docs/getting-started.md) · [Assessment modes](docs/assessment-modes.md) · [Adaptive checklists](docs/adaptive-checklists.md) · [Evidence contract](docs/finding-schema.md) · [Standards coverage](docs/standards-coverage.md) · [Tool catalog](docs/tool-catalog.md) · [Security review of this project](docs/security-review-2026-12.md) · [Comparative review](docs/comparative-review.md)
+[Reports guide](docs/reports.md) · [Getting started](docs/getting-started.md) · [Engagements](docs/engagement.md) · [Assessment modes](docs/assessment-modes.md) · [Adaptive checklists](docs/adaptive-checklists.md) · [Evidence contract](docs/finding-schema.md) · [Standards coverage](docs/standards-coverage.md) · [Tool catalog](docs/tool-catalog.md) · [Security review of this project](docs/security-review-2026-12.md) · [Comparative review](docs/comparative-review.md)
 
 For contributions, start with one control, one example with evidence and one example where the control should stay quiet. [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Apache 2.0](LICENSE) · [Attribution](NOTICE)

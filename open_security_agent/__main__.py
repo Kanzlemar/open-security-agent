@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import (
     agent_config, assess, assessment, blackbox, remediation, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
-    final_report, finding, findings_ledger, host_evidence, html_reports, installer, libraries, limits, manifests, pqc_readiness,
+    engagement, final_report, finding, findings_ledger, host_evidence, html_reports, installer, libraries, limits, manifests, pqc_readiness,
     public_response, route_audit, compose, edge_config, manual_findings, pdf, pdf_reports, secret_scan, sigma_check, skill_audit, soc_fusion, taint_slice, telemetry,
 )
 from .inputs import read_bounded, read_scoped
@@ -302,7 +302,78 @@ def main():
     achoice.add_argument("--capture", help="relative authz-capture@1 JSON file for offline evaluation")
     arep.add_argument("--scope", type=Path, required=True)
     arep.add_argument("--authorized-host", default=None, help="exact non-loopback host explicitly authorized for local container testing")
+
+    eng = commands.add_parser("engagement", help="authorized offensive engagement: dual graph, evidence ledger and the planner-executor loop (ARTEX methodology)")
+    eng_actions = eng.add_subparsers(dest="action", required=True)
+
+    def _eng(name, help_text):
+        sub = eng_actions.add_parser(name, help=help_text)
+        sub.add_argument("--store", type=Path, required=True, help="engagement store directory (outside the target repo)")
+        return sub
+
+    e_init = _eng("init", "create an engagement store")
+    e_init.add_argument("--name", required=True)
+    e_init.add_argument("--operator", default=None)
+    e_auth = _eng("authorize", "record the signed scope, window and rules of engagement")
+    e_auth.add_argument("--scope", required=True, help="comma-separated hosts, IPs, CIDRs or URLs")
+    e_auth.add_argument("--window-start", default=None)
+    e_auth.add_argument("--window-end", default=None)
+    e_auth.add_argument("--approver", required=True)
+    e_auth.add_argument("--destructive", action="store_true", help="rules of engagement permit intrusive/destructive steps")
+    e_auth.add_argument("--data-extraction", action="store_true")
+    e_auth.add_argument("--no-rate-limit", action="store_true")
+    e_goal = _eng("goal", "add a goal")
+    e_goal.add_argument("--text", required=True)
+    e_asset = _eng("asset", "add an asset")
+    e_asset.add_argument("--kind", required=True)
+    e_asset.add_argument("--value", required=True)
+    e_asset.add_argument("--label", default=None)
+    e_run = _eng("run", "advance the planner-executor loop until it needs approval, input, or is done")
+    e_run.add_argument("--sources", default="", help="comma-separated scanner export files to ingest")
+    e_run.add_argument("--export-base", type=Path, default=None, help="base directory the --sources are relative to")
+    e_run.add_argument("--auto-approve", action="store_true", help="approve active steps the gate admits, recording the note; still fail-closed on scope, window, RoE and budget")
+    e_run.add_argument("--note", default="auto-approved within recorded rules of engagement")
+    e_appr = _eng("approve", "approve one planned active intent")
+    e_appr.add_argument("--intent", required=True)
+    e_appr.add_argument("--approver", required=True)
+    e_appr.add_argument("--note", default=None)
+    e_rec = _eng("record", "write back an executed intent's result")
+    e_rec.add_argument("--intent", required=True)
+    e_rec.add_argument("--result", required=True)
+    e_fact = _eng("fact", "record a fact with verbatim evidence")
+    e_fact.add_argument("--statement", required=True)
+    e_fact.add_argument("--source", required=True, choices=engagement.FACT_SOURCES)
+    e_fact.add_argument("--confidence", required=True, choices=engagement.CONFIDENCE)
+    e_fact.add_argument("--evidence", required=True)
+    e_fact.add_argument("--asset", default=None)
+    e_fact.add_argument("--kind", default="observation")
+    e_find = _eng("finding", "report a confirmed finding")
+    e_find.add_argument("--vulnclass", required=True)
+    e_find.add_argument("--name", required=True)
+    e_find.add_argument("--severity", required=True, choices=engagement.SEVERITIES)
+    e_find.add_argument("--summary", required=True)
+    e_find.add_argument("--assets", required=True, help="comma-separated asset ids")
+    e_bind = _eng("bind", "bind evidence to a finding by role")
+    e_bind.add_argument("--finding", required=True)
+    e_bind.add_argument("--role", required=True, choices=engagement.EVIDENCE_ROLES)
+    e_bind.add_argument("--evidence-text", default=None)
+    e_bind.add_argument("--evidence-id", default=None)
+    e_bind.add_argument("--note", default=None)
+    e_prove = _eng("prove", "prove a goal from a fact or finding (fail-closed)")
+    e_prove.add_argument("--goal", required=True)
+    e_prove.add_argument("--evidence", required=True, help="a fact id or finding id")
+    e_prove.add_argument("--reason", required=True)
+    e_status = _eng("status", "print the engagement status as JSON")
+    e_report = _eng("report", "write the engagement report as Markdown")
+    e_report.add_argument("--out", default=None, help="write to this file instead of stdout")
+    e_kill = _eng("kill", "stop the engagement (kill switch)")
+    e_kill.add_argument("--reason", default="operator kill switch")
+    e_kill.add_argument("--actor", default=None)
+
     args = parser.parse_args()
+    if args.command == "engagement":
+        _engagement(args)
+        return
     if args.command == "index":
         rebuild()
         return
@@ -590,6 +661,76 @@ def main():
         old, new = [audit((catalog.ROOT/"examples"/stage/"pod.json").read_bytes()) for stage in ("before","after")]
         data = {"resource": old["resource"], "changes": [r for r in compare(old,new) if r["outcome"]!="unchanged"]}
     print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def _engagement(args):
+    """Run one engagement sub-action. Prints JSON for machine steps, Markdown for the report."""
+    from .orchestrator import Orchestrator
+    if args.action == "init":
+        eng = engagement.Engagement.create(args.store, name=args.name, operator=args.operator)
+        print(json.dumps(eng.status(), indent=2, ensure_ascii=False))
+        return
+    eng = engagement.Engagement.load(args.store)
+    if args.action == "authorize":
+        roe = {"destructive": args.destructive, "data_extraction": args.data_extraction,
+               "rate_limited": not args.no_rate_limit}
+        record = eng.authorize(scope=[s for s in args.scope.split(",") if s.strip()],
+                               window_start=args.window_start, window_end=args.window_end,
+                               roe=roe, approver=args.approver)
+        print(json.dumps({"authorized": True, "scope": [e["raw"] for e in record["scope"]], "roe": roe},
+                         indent=2, ensure_ascii=False))
+    elif args.action == "goal":
+        print(json.dumps({"goal": eng.add_goal(args.text)}, ensure_ascii=False))
+    elif args.action == "asset":
+        print(json.dumps({"asset": eng.add_asset(kind=args.kind, value=args.value, label=args.label)}, ensure_ascii=False))
+    elif args.action == "run":
+        sources = [s for s in args.sources.split(",") if s.strip()]
+        approver = None
+        if args.auto_approve:
+            def approver(_plan, _note=args.note):
+                return _note
+            approver.actor = eng.doc.get("operator")
+        events = Orchestrator(eng).run(sources=sources, export_base=args.export_base, approver=approver)
+        print(json.dumps({"events": events, "status": eng.status()}, indent=2, ensure_ascii=False))
+        pending = [e for e in events if e["event"] == "awaiting-approval"]
+        if pending:
+            print(f"Awaiting approval for intent {pending[-1]['intent']} "
+                  f"({pending[-1].get('action')}). Approve it, record the result, then run again.",
+                  file=sys.stderr)
+    elif args.action == "approve":
+        eng.approve_intent(args.intent, approver=args.approver, note=args.note)
+        print(json.dumps({"approved": args.intent}, ensure_ascii=False))
+    elif args.action == "record":
+        eng.record_intent_result(args.intent, result=args.result)
+        print(json.dumps({"recorded": args.intent}, ensure_ascii=False))
+    elif args.action == "fact":
+        fid = eng.record_fact(statement=args.statement, source=args.source, confidence=args.confidence,
+                              evidence=args.evidence, asset_id=args.asset, kind=args.kind)
+        print(json.dumps({"fact": fid}, ensure_ascii=False))
+    elif args.action == "finding":
+        fid = eng.report_finding(vulnclass=args.vulnclass, name=args.name, severity=args.severity,
+                                 summary=args.summary, asset_ids=[a for a in args.assets.split(",") if a.strip()])
+        print(json.dumps({"finding": fid, "proven": eng.finding_is_proven(fid)}, ensure_ascii=False))
+    elif args.action == "bind":
+        eng.bind_finding_evidence(args.finding, content=args.evidence_text, evidence_id=args.evidence_id,
+                                  role=args.role, note=args.note)
+        print(json.dumps({"bound": args.finding, "proven": eng.finding_is_proven(args.finding)}, ensure_ascii=False))
+    elif args.action == "prove":
+        ok, reason = eng.prove_goal(args.goal, evidence_ref=args.evidence, reason=args.reason)
+        print(json.dumps({"proven": ok, "reason": reason}, ensure_ascii=False))
+        if not ok:
+            sys.exit(reason)
+    elif args.action == "status":
+        print(json.dumps(eng.status(), indent=2, ensure_ascii=False))
+    elif args.action == "report":
+        text = eng.markdown()
+        if args.out:
+            _write(args.out, text)
+        else:
+            print(text)
+    elif args.action == "kill":
+        eng.kill(actor=args.actor, reason=args.reason)
+        print(json.dumps({"killed": True, "reason": args.reason}, ensure_ascii=False))
 
 
 def _warn_incomplete(what, report):

@@ -8,6 +8,12 @@ Names of products, books, external standards and repositories identify reference
 Their linked contents retain their own terms. No third-party book chapters or
 reference-repository code are bundled. See docs/research.md.
 
+The engagement command, its dual-graph and evidence-ledger modules and the
+offensive engagement notes are original code and prose that adapt the published
+methodology of ARTEX (https://github.com/BaaRai/ARTEX, AGPL-3.0): its two linked
+graphs, its facts-versus-findings proof model and its planner-executor loop. No
+ARTEX source code is bundled or copied; the methodology is credited where it is used.
+
 The Claude, Codex, Antigravity, Grok and DeepSeek marks in the cover are
 provided by Lobe Icons under its MIT license. The brands and their marks
 belong to their respective owners and identify integration entry points.

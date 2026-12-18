@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.19.0 (2026-12-18)
+
+Ports the methodology of [ARTEX](https://github.com/BaaRai/ARTEX) (an LLM-driven autonomous pentest
+platform, AGPL-3.0) into Open Security Agent as a local, auditable record for authorized offensive
+engagements, with the autonomy removed. The tool keeps the record and plans the next step; it never
+connects to a target or runs an exploit, and every target-touching step is scope-gated and approved.
+No ARTEX source is bundled; the methodology is credited in NOTICE, the notes and the skill.
+
+### Added
+
+- `engagement`: an authorized-engagement command built on two new modules. `engagement.py` holds the **dual graph** — an asset graph (what exists) and an exploration graph (what was tried, why, with what result) — plus a content-addressed **evidence ledger** and a fail-closed **gate** (scope allowlist of hosts/IPs/CIDRs, time window, rules of engagement, budget, kill switch). `orchestrator.py` is a deterministic **planner-executor loop**: recon ingests scanner exports on disk (passive, no network), verify proposes the cheapest oracle for each in-scope candidate and stops for a recorded approval, prove closes a goal from bound proof on the operator's confirmation, expand is refused unless the rules of engagement permit it.
+- Facts versus findings with proof: a `target_response` fact never proves a goal; a goal is met only from an `observed` operator/tool fact or a finding with bound `proof`/`verification` evidence on an in-scope asset. Candidates on out-of-scope hosts are recorded but never made active targets.
+- CLI sub-actions `init`, `authorize`, `goal`, `asset`, `run` (with `--auto-approve`), `approve`, `record`, `fact`, `finding`, `bind`, `prove`, `status`, `report` and `kill`.
+- `cybersec-engagement` skill and `docs/engagement.md`; knowledge notes `offensive-dual-graph-evidence-engine` (the model) and `offensive-external-surface-field-lessons` (condensed field methodology), both crediting ARTEX. The checkout now has 11 skills and 164 notes across 23 domains.
+
+### Notes
+
+The engine realizes the toolkit's own `offensive-autonomous-pentest-agent-architecture` note: a thin, auditable orchestrator with deterministic planning, an untrusted planner behind the gate, human approval for active steps, and evidence-gated findings. 28 new tests (`tests/test_engagement.py`, `tests/test_orchestrator.py`) pin the gate, the proof rules and the loop's safety; 407 tests in all.
+
 ## 0.18.0 (2026-12-18)
 
 Changes driven by an outside engineer's run of 0.17.0 on a large private system: 439 alerts, 377 high, 373 of

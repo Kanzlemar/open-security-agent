@@ -1,6 +1,6 @@
 {
   "name": "open-security-agent",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Review security changes with your coding agent. Compare local assessments, check the evidence behind fixes and track unresolved risks through deployment.",
   "author": {
     "name": "Bernardo Araújo Iannini",
@@ -41,6 +41,7 @@
     "./skills/cybersec-ai-mcp",
     "./skills/cybersec-retest",
     "./skills/cybersec-offensive",
+    "./skills/cybersec-engagement",
     "./skills/cybersec-blackbox-pentest",
     "./.claude/skills/open-security-agent-review"
   ]

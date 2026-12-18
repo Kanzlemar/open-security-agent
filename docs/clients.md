@@ -6,22 +6,22 @@ Open Security Agent ships as a **universal plugin** for modern coding agents (`p
 
 Open your target project in your coding agent and paste:
 
-> Install the Open Security Agent plugin from `https://github.com/iannini25/open-security-agent` into this project. Run `uvx open-security-agent@0.18.0 install --client all --project .` (or clone the repo and run `python3 -m open_security_agent install --client all --project <this-project>`). Then activate `cybersec-discovery`, map trust boundaries and STRIDE threats, and lead a scoped Red Team review of our highest-risk controls.
+> Install the Open Security Agent plugin from `https://github.com/iannini25/open-security-agent` into this project. Run `uvx open-security-agent@0.19.0 install --client all --project .` (or clone the repo and run `python3 -m open_security_agent install --client all --project <this-project>`). Then activate `cybersec-discovery`, map trust boundaries and STRIDE threats, and lead a scoped Red Team review of our highest-risk controls.
 
 ## Native & CLI plugin installation by client
 
 | Client | Plugin manifest / installed layout | How to install |
 | --- | --- | --- |
-| **All supported layouts** | `.agents/skills/`, `.claude/`, `.codex/`, `.cursor/`, `.windsurf/`, `.github/instructions/`, `.dsh/` | `uvx open-security-agent@0.18.0 install --client all --project .` |
+| **All supported layouts** | `.agents/skills/`, `.claude/`, `.codex/`, `.cursor/`, `.windsurf/`, `.github/instructions/`, `.dsh/` | `uvx open-security-agent@0.19.0 install --client all --project .` |
 | **Claude Code** | `.claude-plugin/marketplace.json`, `.claude/skills/`, `.claude/agents/*.md` | `/plugin marketplace add iannini25/open-security-agent` then `/plugin install open-security-agent@open-security-agent` (or `--client claude`) |
-| **Antigravity** | Root `plugin.json`, `skills/`, `agents/`, `rules/AGENTS.md` | `git clone --branch v0.18.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
-| **Codex** | `AGENTS.md`, `.agents/skills/`, `.codex/agents/*.toml` | `uvx open-security-agent@0.18.0 install --client codex --project .` |
-| **Cursor** | `.cursor-plugin/plugin.json`, `.cursor/rules/open_security_agent.mdc`, `.agents/skills/` | `uvx open-security-agent@0.18.0 install --client cursor --project .` |
-| **Windsurf** | `.windsurf/rules/open-security-agent.md`, `.agents/skills/` | `uvx open-security-agent@0.18.0 install --client windsurf --project .` |
-| **GitHub Copilot** | `.github/instructions/open-security-agent.instructions.md`, `.agents/skills/` | `uvx open-security-agent@0.18.0 install --client copilot --project .` |
+| **Antigravity** | Root `plugin.json`, `skills/`, `agents/`, `rules/AGENTS.md` | `git clone --branch v0.19.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
+| **Codex** | `AGENTS.md`, `.agents/skills/`, `.codex/agents/*.toml` | `uvx open-security-agent@0.19.0 install --client codex --project .` |
+| **Cursor** | `.cursor-plugin/plugin.json`, `.cursor/rules/open_security_agent.mdc`, `.agents/skills/` | `uvx open-security-agent@0.19.0 install --client cursor --project .` |
+| **Windsurf** | `.windsurf/rules/open-security-agent.md`, `.agents/skills/` | `uvx open-security-agent@0.19.0 install --client windsurf --project .` |
+| **GitHub Copilot** | `.github/instructions/open-security-agent.instructions.md`, `.agents/skills/` | `uvx open-security-agent@0.19.0 install --client copilot --project .` |
 | **Gemini CLI** | `gemini-extension.json`, `GEMINI.md`, `.agents/skills/` | `gemini extensions install https://github.com/iannini25/open-security-agent` (or `--client gemini`) |
-| **OpenCode / Grok Build** | `AGENTS.md`, `.agents/skills/` | `uvx open-security-agent@0.18.0 install --client opencode --project .` |
-| **DeepSeek Harness** | `AGENTS.md`, `.dsh/skills/` and optional Cordis profile | `uvx open-security-agent@0.18.0 install --client deepseek --project .` |
+| **OpenCode / Grok Build** | `AGENTS.md`, `.agents/skills/` | `uvx open-security-agent@0.19.0 install --client opencode --project .` |
+| **DeepSeek Harness** | `AGENTS.md`, `.dsh/skills/` and optional Cordis profile | `uvx open-security-agent@0.19.0 install --client deepseek --project .` |
 
 The project includes eight native role declarations for each of Codex and Claude. The other entries use role briefs on demand. Host versions and permissions determine tool and model access. The profile for Harness emphasizes skills and the catalog. The terminal CLI can perform the manifest or browser check separately. [Validation by client](validation.md)
 
