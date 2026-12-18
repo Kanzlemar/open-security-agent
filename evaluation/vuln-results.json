@@ -51,9 +51,9 @@
     ]
   },
   "taint_slice": {
-    "tp": 6,
+    "tp": 8,
     "fp": 0,
-    "tn": 6,
+    "tn": 8,
     "fn": 0,
     "precision_pct": 100.0,
     "recall_pct": 100.0,
@@ -117,6 +117,26 @@
         "id": "js-child-process-alias-cmdi",
         "expected": true,
         "predicted": true
+      },
+      {
+        "id": "js-sql-builder-bound-where-clean",
+        "expected": false,
+        "predicted": false
+      },
+      {
+        "id": "js-sql-builder-interpolated-where",
+        "expected": true,
+        "predicted": true
+      },
+      {
+        "id": "js-mongoose-raw-request-filter",
+        "expected": true,
+        "predicted": true
+      },
+      {
+        "id": "python-str-find-clean",
+        "expected": false,
+        "predicted": false
       }
     ]
   },

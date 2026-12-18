@@ -213,6 +213,39 @@ TAINT_CASES = (
             "});\n"
         ),
     }),
+    # Field case: every `.where()` of a SQL query builder was reported as NoSQL injection (373 false highs).
+    ("js-sql-builder-bound-where-clean", False, {
+        "package.json": '{"dependencies": {"knex": "^3", "typeorm": "^0.3"}}',
+        "orders.ts": (
+            "app.get('/orders/:id', async (req, res) => {\n"
+            "  const row = await knex('orders').where('id', req.params.id).first();\n"
+            "  const list = await knex('orders').where({ customer_id: req.query.customer });\n"
+            "  const one = await repo.createQueryBuilder('o').where('o.id = :id', { id: req.params.id }).getOne();\n"
+            "  res.json({ row, list, one });\n"
+            "});\n"
+        ),
+    }),
+    ("js-sql-builder-interpolated-where", True, {
+        "package.json": '{"dependencies": {"typeorm": "^0.3"}}',
+        "users.ts": (
+            "app.get('/users', async (req, res) => {\n"
+            "  const name = req.query.name;\n"
+            "  res.json(await repo.createQueryBuilder('u').where(`u.name = '${name}'`).getMany());\n"
+            "});\n"
+        ),
+    }),
+    ("js-mongoose-raw-request-filter", True, {
+        "package.json": '{"dependencies": {"mongoose": "^8"}}',
+        "login.js": "app.post('/login', async (req, res) => { res.json(await User.findOne(req.body)); });\n",
+    }),
+    ("python-str-find-clean", False, {
+        "requirements.txt": "Flask==3.0\nSQLAlchemy==2.0\n",
+        "views.py": (
+            "from flask import Flask, request\napp = Flask(__name__)\n"
+            "@app.get('/s')\ndef s():\n    text = 'some long text'\n"
+            "    return str(text.find(request.args['q']))\n"
+        ),
+    }),
 )
 
 
