@@ -40,7 +40,8 @@ TEXT = {
         "generated": "Generated", "summary": "Summary", "actionable": "actionable findings", "planning": "planning items",
         "accepted": "accepted risks", "files": "files analysed", "complete": "Configured analyzers finished within their limits",
         "unknown": "Completion could not be verified. Check the original assessment before release.",
-        "incomplete": "Scan incomplete. Limits reached", "incomplete_hint": "Fixes in these analyzers cannot be confirmed later. Raise the limit or use `assess --split`.",
+        "incomplete": "Scan incomplete. Limits reached", "incomplete_hint": "Fixes in these analyzers cannot be confirmed later. Raise the limit that was reached (`--max-source-files` for `files>N`) or use `assess --split`.",
+        "local_dev_hint": "A Compose file that only runs on developer machines can be declared under `[context] local_development` in `.osa.toml` (or `--local-dev`). Its secret and port findings then stay listed at low. Do this only for files that never deploy.",
         "mapped": "What was mapped", "stacks": "Stacks", "parts": "Parts", "analyzers": "Analyzers",
         "not_covered": "What this scan does not cover",
         "local_only": "Local files ignored by git, not analysed ({n})",
@@ -83,7 +84,8 @@ TEXT = {
         "generated": "Gerado em", "summary": "Resumo", "actionable": "achados para corrigir", "planning": "itens de planejamento",
         "accepted": "riscos aceitos", "files": "arquivos analisados", "complete": "Analisadores configurados concluídos dentro dos limites",
         "unknown": "Conclusão não verificada. Confira a avaliação original antes da publicação.",
-        "incomplete": "Varredura incompleta. Limites atingidos", "incomplete_hint": "Correções nesses analisadores não poderão ser confirmadas depois. Aumente o limite ou use `assess --split`.",
+        "incomplete": "Varredura incompleta. Limites atingidos", "incomplete_hint": "Correções nesses analisadores não poderão ser confirmadas depois. Aumente o limite atingido (`--max-source-files` para `files>N`) ou use `assess --split`.",
+        "local_dev_hint": "Um arquivo Compose que só roda na máquina do desenvolvedor pode ser declarado em `[context] local_development` no `.osa.toml` (ou `--local-dev`). Os achados de segredo e de porta dele continuam listados, em baixo. Faça isso só para arquivos que nunca vão para deploy.",
         "mapped": "O que foi mapeado", "stacks": "Tecnologias", "parts": "Partes", "analyzers": "Analisadores",
         "not_covered": "O que esta varredura não cobre",
         "local_only": "Arquivos locais ignorados pelo git, não analisados ({n})",
@@ -147,6 +149,9 @@ def _location(f):
     return f"`{f['path']}:{f['line']}`" if f.get("line") else f"`{f['path']}`"
 
 
+LOCAL_DEV_CATEGORIES = frozenset({"compose-literal-secret-env", "compose-secret-in-command", "compose-database-port-published"})
+
+
 def plan_markdown(report, lang="en"):
     """Markdown plan: every finding, the work grouped by severity and type, delivery targets, and the approval ask."""
     t = TEXT["pt" if lang == "pt" else "en"]
@@ -184,7 +189,12 @@ def plan_markdown(report, lang="en"):
     if target.get("parts"):
         out.append(f"- **{t['parts']}:** {', '.join(target['parts'])}")
     names = sorted({a["analyzer"] for a in report.get("analyzers", [])})
-    out += [f"- **{t['analyzers']}:** {', '.join(names)}", "", f"## {t['not_covered']}", ""]
+    out.append(f"- **{t['analyzers']}:** {', '.join(names)}")
+    stack = html_reports.stack_summary(report, "pt" if lang == "pt" else "en")
+    out += [f"- {line}" for line in stack]
+    if len(stack) > 1:
+        out.append(f"  {html_reports.TEXT['pt' if lang == 'pt' else 'en']['ruled_out_note']}")
+    out += ["", f"## {t['not_covered']}", ""]
     out += [f"- {line}" for line in t["not_covered_list"]]
     local = report.get("local_only") or {}
     if local.get("count"):
@@ -217,11 +227,15 @@ def plan_markdown(report, lang="en"):
                 first = group[0]
                 # Item guidance is written in English; a plan in another language keeps the translated advice above.
                 guidance = (first.get("detail") or {}).get("guidance") if lang == "en" else None
+                notes = "; ".join(f"{label.lower()}: {text}" for label, text in html_reports.context_notes(first, "pt" if lang == "pt" else "en"))
                 ids = ", ".join(f"`{f['id']}`" for f in group)
                 out.append(f"- {_location(first)}" + (f" ({subject})" if subject and path else "")
-                           + (f": {guidance}" if guidance else "") + f" · id {ids}")
+                           + (f" [{notes}]" if notes else "") + (f": {guidance}" if guidance else "") + f" · id {ids}")
             if category == "missing-auth-guard":
                 out += ["", t["guards_hint"]]
+            if category in LOCAL_DEV_CATEGORIES and any(
+                    (f.get("detail") or {}).get("context") != "local-development" for f in items):
+                out += ["", t["local_dev_hint"]]
             out.append("")
     if planning:
         out += [f"## {t['planning_title']}", ""]

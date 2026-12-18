@@ -53,6 +53,16 @@ TEXT = {
         "source": "Input from", "chain": "Through", "sanitized": "Sanitized by", "sibling": "Guarded neighbour",
         "occurrences": "Occurrences", "bits": "Key size", "rule": "Rule", "field": "Field", "observed": "Observed",
         "guidance": "Guidance", "component": "Component", "signal": "Signal", "check": "Check",
+        "data_layer": "Data libraries", "data_layer_title": "Data layer",
+        "data_layer_none": "none identified. Declare them with --libraries or `[stack] libraries` in .osa.toml, so data sinks are judged by the right library",
+        "family": {"document-db": "document database", "sql": "SQL", "other-datastore": "other data store"},
+        "ruled_out": "Not applicable to this data layer", "candidates": "Calls matched and not reported",
+        "ruled_out_note": "These calls matched a data-layer sink and were not reported because the project does not use that kind of library: a query-builder `.where()` binds its parameter, and a document-database query needs a document database. If the project uses a library this scan cannot see, declare it with --libraries and run again.",
+        "eg": "e.g.", "context": "Context", "confidence": "Confidence", "needs_validation": "needs validation",
+        "contexts": {"local-development": "local development, kept at low", "possibly-local-development": "possibly local development: confirm and declare it in .osa.toml"},
+        "context_basis": {},
+        "layer": "Data library", "layer_unidentified": "not identified in scope: confirm which library this call belongs to",
+        "layer_syntax": "MongoDB query syntax", "layer_raw": "raw SQL method",
     },
     "pt": {
         "findings_title": "Achados de segurança", "fixes_title": "Correções aplicadas",
@@ -95,6 +105,17 @@ TEXT = {
         "source": "Entrada vinda de", "chain": "Passando por", "sanitized": "Sanitizado por", "sibling": "Rota vizinha protegida",
         "occurrences": "Ocorrências", "bits": "Tamanho da chave", "rule": "Regra", "field": "Campo", "observed": "Observado",
         "guidance": "Orientação", "component": "Componente", "signal": "Sinal", "check": "Verificação",
+        "data_layer": "Bibliotecas de dados", "data_layer_title": "Camada de dados",
+        "data_layer_none": "nenhuma identificada. Declare com --libraries ou `[stack] libraries` no .osa.toml, para que cada chamada seja julgada pela biblioteca certa",
+        "family": {"document-db": "banco de documentos", "sql": "SQL", "other-datastore": "outro armazenamento"},
+        "ruled_out": "Não se aplica a esta camada de dados", "candidates": "Chamadas encontradas e não reportadas",
+        "ruled_out_note": "Estas chamadas batem com um padrão de acesso a dados e não foram reportadas porque o projeto não usa esse tipo de biblioteca: o `.where()` de um query builder envia o valor como parâmetro, e uma consulta de banco de documentos exige um banco de documentos. Se o projeto usa uma biblioteca que esta análise não enxerga, declare com --libraries e rode de novo.",
+        "eg": "ex.:", "context": "Contexto", "confidence": "Confiança", "needs_validation": "precisa de validação",
+        "contexts": {"local-development": "desenvolvimento local, mantido em baixo", "possibly-local-development": "possivelmente desenvolvimento local: confirme e declare no .osa.toml"},
+        "context_basis": {"declared by the owner": "declarado pelo responsável", "file name": "nome do arquivo", "folder": "pasta",
+                          "only stock backing services, nothing built or deployed": "só serviços de apoio prontos, nada construído ou implantado"},
+        "layer": "Biblioteca de dados", "layer_unidentified": "não identificada no escopo: confirme a qual biblioteca esta chamada pertence",
+        "layer_syntax": "sintaxe de consulta do MongoDB", "layer_raw": "método de SQL cru",
     },
 }
 
@@ -476,7 +497,44 @@ def _severity_bar(counts, t, keys=("critical", "high", "medium", "low", "unrated
     return f'<div class="card"><div class="stack">{parts}</div><div class="legend">{legend}</div></div>'
 
 
-def _detail_rows(item, t):
+def context_notes(item, lang):
+    """[(label, text)] on what the finding's file or data library was taken to be; [] when nothing was inferred."""
+    t = TEXT[lang]
+    d = item.get("detail") or {}
+    notes = []
+    if d.get("context") in t["contexts"]:
+        kind, _, rest = str(d.get("context_basis") or "").partition(": ")
+        basis = t["context_basis"].get(kind, kind) + (f": {rest}" if rest else "")
+        notes.append((t["context"], t["contexts"][d["context"]] + (f" ({basis})" if basis else "")))
+    layer = d.get("data_layer") or {}
+    if layer:
+        names = ", ".join(layer.get("libraries") or [])
+        special = {"unidentified": t["layer_unidentified"], "mongodb-syntax": t["layer_syntax"], "raw-sql-method": t["layer_raw"]}
+        text = special.get(layer.get("basis"))
+        notes.append((t["layer"], " · ".join(filter(None, [names, text])) or t["family"].get(layer.get("family"), "")))
+    if d.get("confidence") == "needs-validation":
+        notes.append((t["confidence"], t["needs_validation"]))
+    return notes
+
+
+def stack_summary(assessment, lang):
+    """Lines on the data libraries seen and the sinks they ruled out; [] for an assessment that did not record them."""
+    t = TEXT[lang]
+    stack = assessment.get("stack")
+    if stack is None:
+        return []
+    families = stack.get("families") or {}
+    lines = [f'{t["data_layer"]}: ' + (" · ".join(f'{t["family"].get(k, k)}: {", ".join(v)}' for k, v in families.items())
+                                       if families else t["data_layer_none"]) + "."]
+    for category, entry in sorted((assessment.get("not_applicable") or {}).items()):
+        reasons = "; ".join(f"{reason} ({count})" for reason, count in entry.get("reasons", {}).items()) if lang == "en" else ""
+        examples = ", ".join(entry.get("examples", [])[:3])
+        lines.append(f'{t["ruled_out"]}: {_entry(category, lang)[0]}. {t["candidates"]}: {entry["candidates"]}'
+                     + (f" ({reasons})" if reasons else "") + (f' · {t["eg"]} {examples}' if examples else "") + ".")
+    return lines
+
+
+def _detail_rows(item, t, lang="en"):
     d = item.get("detail") or {}
     rows = []
 
@@ -495,7 +553,9 @@ def _detail_rows(item, t):
     add(t["signal"], d.get("signal"))
     add(t["check"], d.get("check"))
     add(t["component"], d.get("component"))
-    add(t["guidance"], d.get("guidance"))
+    for label, text in context_notes(item, lang):
+        add(label, text)
+    add(t["guidance"], d.get("guidance") if lang == "en" else None)
     return "".join(rows)
 
 
@@ -508,7 +568,7 @@ def _item(item, t, lang, badge=""):
     subject = f'<div class="small muted">{escape(str(item["subject"]))}</div>' if item.get("subject") else ""
     return (f'<div class="item"><div>{_chip(item["severity"], t)} <b>{escape(name)}</b>{cwe}{badge}{subject}'
             f'<div class="loc">{escape(location)}</div></div>'
-            f'<div>{_detail_rows(item, t)}<div class="fix"><b>{escape(t["how_to_fix"])}:</b> {escape(how)}</div></div></div>')
+            f'<div>{_detail_rows(item, t, lang)}<div class="fix"><b>{escape(t["how_to_fix"])}:</b> {escape(how)}</div></div></div>')
 
 
 def _grouped(items, t, lang, badge=None, open_levels=("critical", "high")):
@@ -584,6 +644,12 @@ def findings_report(assessment, lang="en"):
     body.append(f'<h2>{escape(t["coverage"])}</h2><div class="card"><table><thead><tr><th>{escape(t["analyzer"])}</th>'
                 f'<th class="num">{escape(t["files_scanned"])}</th><th class="num">{escape(t["count"])}</th>'
                 f'<th>{escape(t["complete"])}</th></tr></thead><tbody>{rows}</tbody></table></div>')
+    stack = stack_summary(assessment, lang)
+    if stack:
+        ruled = "".join(f"<p>{escape(line)}</p>" for line in stack[1:])
+        note = f'<p class="muted small">{escape(t["ruled_out_note"])}</p>' if ruled else ""
+        body.append(f'<h2>{escape(t["data_layer_title"])}</h2><div class="card"><p>{escape(stack[0])}</p>{ruled}{note}</div>')
+
     def exception_badge(item):
         exception = item.get("exception")
         if not exception:

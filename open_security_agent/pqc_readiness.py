@@ -10,7 +10,7 @@ KEX_ALGS = frozenset({"X25519", "ECDH", "Diffie-Hellman", "RSA", "ElGamal", "Ell
 SIG_ALGS = frozenset({"ECDSA", "EdDSA", "DSA", "RSA"})
 
 
-def build_pqc_plan(scope, *, handshake_reports=(), x509_reports=(), max_files=2000):
+def build_pqc_plan(scope, *, handshake_reports=(), x509_reports=(), max_files=None):
     """Produce a 5-wave post-quantum readiness and migration plan for a scoped repository."""
     inv = crypto_inventory.inventory_directory(scope, max_files=max_files, production_only=True)
 

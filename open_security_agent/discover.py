@@ -11,11 +11,11 @@ import re
 from pathlib import Path
 
 from . import scope_walk
-from . import assessment, coverage, crypto_inventory, finding
+from . import assessment, coverage, crypto_inventory, finding, limits
 from .inputs import is_link, read_scoped
 
 SCHEMA = "open-security-agent/discovery@1"
-MAX_FILES = 3000
+MAX_FILES = limits.SOURCE_FILES
 MAX_BYTES = 512 * 1024
 MAX_LINE = 4000
 MAX_ITEMS = 500
@@ -172,10 +172,9 @@ def _is_generated_path(safe_rel, filename):
     return bool(parts_lower & GENERATED_DIRS) or bool(GENERATED_CODE_RE.search(filename))
 
 
-def discover_repository(scope, *, max_files=MAX_FILES):
+def discover_repository(scope, *, max_files=None):
     """Fingerprint stacks, entry points, sensitive sinks, guards, and build a hypothesis task tree."""
-    if not (1 <= max_files <= MAX_FILES):
-        raise ValueError(f"max_files must be between 1 and {MAX_FILES}")
+    max_files = limits.source_files(max_files)
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")

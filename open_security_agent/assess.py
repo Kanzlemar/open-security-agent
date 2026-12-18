@@ -9,14 +9,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import scope_walk
-from . import (__version__, agent_config, compose, edge_config, manual_findings, crypto_inventory, discover, dockerfile, finding, host_evidence, manifests,
-               route_audit, risk_exceptions, sigma_check, skill_audit, taint_slice)
+from . import (__version__, agent_config, compose, edge_config, manual_findings, crypto_inventory, discover, dockerfile, finding, host_evidence,
+               libraries, limits as file_limits, manifests, route_audit, risk_exceptions, sigma_check, skill_audit, taint_slice)
 from .inputs import is_link, read_bounded, read_scoped
 
 SCHEMA = "open-security-agent/assessment@1"
 COMPARE_SCHEMA = "open-security-agent/assessment-comparison@1"
 SEVERITIES = ("critical", "high", "medium", "low", "unrated", "info")
-MAX_MANIFEST_FILES = 20000
+MAX_MANIFEST_FILES = 200_000
 SOURCE_SUFFIXES = frozenset({
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".java", ".kt", ".rb", ".php", ".cs", ".rs",
     ".c", ".cc", ".cpp", ".h", ".swift", ".scala", ".yml", ".yaml", ".json", ".toml", ".tf", ".hcl", ".xml",
@@ -95,13 +95,17 @@ def _taint(collector, report):
     for f in report["findings"]:
         severity = {"high": "high", "medium": "medium"}.get(f["severity"], "low")
         chain = " → ".join(f["chain"]) if f["chain"] else None
+        detail = {"source": f"{collector.p(f['source']['path'])}:{f['source']['line']}", "chain": chain,
+                  "sanitizers": f["sanitizers"], "sanitized": f["sanitized"]}
+        if f.get("data_layer"):
+            detail["data_layer"] = f["data_layer"]
+        if f.get("confidence"):
+            detail["confidence"] = f["confidence"]
         collector.add(
             "taint-slice", f["category"], severity,
             (collector.p(f["sink"]["path"]), collector.p(f["source"]["path"]), f["source"]["kind"], tuple(f["chain"])),
             cwe=f["cwe"], path=collector.p(f["sink"]["path"]), line=f["sink"]["line"],
-            title_detail=None,
-            detail={"source": f"{collector.p(f['source']['path'])}:{f['source']['line']}", "chain": chain,
-                    "sanitizers": f["sanitizers"], "sanitized": f["sanitized"]})
+            title_detail=None, detail=detail)
 
 
 def _routes(collector, report):
@@ -179,9 +183,13 @@ def _as_of_date(value):
 
 def _rule_findings(collector, analyzer, report, key, subject):
     for f in report["findings"]:
+        detail = {"rule": f["rule"], "guidance": f["guidance"]}
+        for field in ("context", "context_basis", "severity_without_context", "confidence"):
+            if f.get(field):
+                detail[field] = f[field]
         collector.add(
             analyzer, f"{analyzer}-{f['rule']}", f["severity"], key(f), cwe=f["cwe"], path=collector.p(f["path"]),
-            line=f["line"], title_detail=subject(f), detail={"rule": f["rule"], "guidance": f["guidance"]})
+            line=f["line"], title_detail=subject(f), detail=detail)
 
 
 def _skills(collector, report, parsed=frozenset()):
@@ -247,6 +255,7 @@ def path_prefix(value):
 
 
 LIMITS = {
+    "max_source_files": file_limits.SOURCE_FILES,
     "max_skill_files": skill_audit.MAX_FILES,
     "max_manifest_files": manifests.MAX_FILES,
     "max_skill_file_kb": skill_audit.MAX_BYTES // 1024,
@@ -259,7 +268,8 @@ APP_ANALYZERS = frozenset({"route-audit", "taint-slice", "crypto-inventory", "re
 
 
 def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None, prefix="",
-           limits=None, harness_only=False, host_reports=(), guards=(), include_ignored=False):
+           limits=None, harness_only=False, host_reports=(), guards=(), include_ignored=False,
+           libraries_declared=(), local_development=(), evidence=None):
     """Run the static analyzers on `scope` and return one normalized assessment.
 
     `exceptions` is an `exceptions@1` document of accepted risks; matching findings stay listed but leave
@@ -270,18 +280,22 @@ def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=No
     `guards` names project authorization helpers for route-audit, on top of the ones it learns from the code.
     Paths the repository's `.gitignore` excludes are not analyzed; they are listed under `local_only`.
     `include_ignored` analyzes them as well.
+    `libraries_declared` names data libraries the owner states the project uses; `local_development` lists
+    globs of Compose files that never deploy. Both add to `.osa.toml`. `evidence` is the library evidence of
+    a wider scope, when this scope is one part of it.
     """
     with scope_walk.respect_gitignore(not include_ignored):
         result = _assess(scope, name=name, revision=revision, scanner_exports=scanner_exports, exceptions=exceptions,
                          as_of=as_of, prefix=prefix, limits=limits, harness_only=harness_only,
-                         host_reports=host_reports, guards=guards)
+                         host_reports=host_reports, guards=guards, libraries_declared=libraries_declared,
+                         local_development=local_development, evidence=evidence)
     if not include_ignored and not harness_only:
         result["local_only"] = scope_walk.local_only(scope, skip_dirs=crypto_inventory.SKIP_DIRS)
     return result
 
 
 def _assess(scope, *, name, revision, scanner_exports, exceptions, as_of, prefix, limits, harness_only,
-            host_reports, guards):
+            host_reports, guards, libraries_declared, local_development, evidence):
     entries = risk_exceptions.load(exceptions, as_of=as_of) if exceptions is not None else None
     root = Path(scope)
     if is_link(root) or not root.is_dir():
@@ -304,16 +318,20 @@ def _assess(scope, *, name, revision, scanner_exports, exceptions, as_of, prefix
         analyzers.append({"analyzer": analyzer, "files_scanned": report.get(files_key), "complete": complete,
                           "limits_reached": limits})
 
-    profile = discover.discover_repository(root)
+    source_cap = file_limits.source_files(caps["max_source_files"])
+    stack = not_applicable = None
+    profile = discover.discover_repository(root, max_files=source_cap)
     record("discover", profile)
     if not harness_only:
-        routes = route_audit.audit_routes(root, guards=guards)
+        routes = route_audit.audit_routes(root, guards=guards, max_files=source_cap)
         record("route-audit", routes)
         _routes(collector, routes)
-        taint = taint_slice.slice_repository(root)
+        taint = taint_slice.slice_repository(root, max_files=source_cap, libraries_declared=libraries_declared,
+                                             evidence=evidence, prefix=prefix)
         record("taint-slice", taint)
         _taint(collector, taint)
-        crypto = crypto_inventory.inventory_directory(root, production_only=True)
+        stack, not_applicable = taint["libraries"], taint["not_applicable"]
+        crypto = crypto_inventory.inventory_directory(root, production_only=True, max_files=source_cap)
         record("crypto-inventory", crypto)
         _crypto(collector, crypto)
         k8s = manifests.review_directory(root, max_files=caps["max_manifest_files"])
@@ -322,10 +340,10 @@ def _assess(scope, *, name, revision, scanner_exports, exceptions, as_of, prefix
         docker = dockerfile.audit_directory(root, max_files=caps["max_dockerfiles"], as_of=_as_of_date(as_of))
         record("dockerfile", docker)
         _dockerfiles(collector, docker)
-        stack = compose.audit_directory(root)
-        if stack["files_scanned"] or stack["files_skipped"]:
-            record("compose", stack)
-            _rule_findings(collector, "compose", stack, lambda f: (f["path"], f["service"], f["rule"]),
+        services = compose.audit_directory(root, local_development=local_development, prefix=prefix)
+        if services["files_scanned"] or services["files_skipped"]:
+            record("compose", services)
+            _rule_findings(collector, "compose", services, lambda f: (f["path"], f["service"], f["rule"]),
                            subject=lambda f: f"{f['service']}: {f['observed']}")
         edge = edge_config.audit_directory(root)
         if edge["files_scanned"] or edge["files_skipped"]:
@@ -381,6 +399,10 @@ def _assess(scope, *, name, revision, scanner_exports, exceptions, as_of, prefix
         "basis": "Static analysis of the declared directory. Findings are review candidates with a location; "
                  "they do not prove that an attack succeeds against a running system.",
     }
+    if stack is not None:
+        # The data libraries the project was seen to use, and the sinks they ruled out (see `libraries`).
+        result["stack"] = stack
+        result["not_applicable"] = not_applicable
     if exception_block is not None:
         result["exceptions"] = exception_block
     return result
@@ -412,7 +434,8 @@ def split_parts(root, specs):
 
 
 def assess_split(scope, specs, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None,
-                 limits=None, host_reports=(), guards=(), include_ignored=False):
+                 limits=None, host_reports=(), guards=(), include_ignored=False, libraries_declared=(),
+                 local_development=()):
     """Assess each part of a monorepo on its own and merge the results into one assessment.
 
     Each part keeps the analyzer limits to itself, so one large app cannot make the whole run incomplete.
@@ -426,10 +449,16 @@ def assess_split(scope, specs, *, name=None, revision=None, scanner_exports=(), 
     parts = split_parts(root, specs)
     # Guard helpers often live in a shared package (packages/auth) while the routes live in an app, so learn
     # them across the whole repository once and give every part the full set.
+    source_cap = (limits or {}).get("max_source_files")
+    # The same holds for data libraries (a workspace root often declares them) and for the owner's declarations.
+    evidence = libraries.Evidence(libraries.declared_libraries(root, libraries_declared))
+    dev_globs = compose.declared_local_development(root, local_development)
     with scope_walk.respect_gitignore(not include_ignored):
-        shared_guards = route_audit.learn_guard_names(root, guards=guards)
+        shared_guards = route_audit.learn_guard_names(root, guards=guards, max_files=source_cap)
+        libraries.read_manifests(root, evidence)
     runs = [(part, assess(root / part, prefix=part, limits=limits, guards=shared_guards,
-                          include_ignored=include_ignored)) for part in parts]
+                          include_ignored=include_ignored, local_development=dev_globs, evidence=evidence))
+            for part in parts]
     runs.append((ROOT_PART, assess(root, harness_only=True, limits=limits, include_ignored=include_ignored)))
     findings, seen, analyzers, stacks = [], set(), [], set()
     for part, report in runs:
@@ -476,6 +505,17 @@ def assess_split(scope, specs, *, name=None, revision=None, scanner_exports=(), 
         "basis": "Static analysis of each declared part of the repository, merged. Findings are review candidates "
                  "with a location; they do not prove that an attack succeeds against a running system.",
     }
+    result["stack"] = evidence.report()
+    not_applicable = {}
+    for _, report in runs:
+        for category, entry in (report.get("not_applicable") or {}).items():
+            merged = not_applicable.setdefault(category, {"candidates": 0, "reasons": {}, "examples": []})
+            merged["candidates"] += entry["candidates"]
+            for reason, count in entry["reasons"].items():
+                merged["reasons"][reason] = merged["reasons"].get(reason, 0) + count
+            prefix = report["target"].get("path_prefix")
+            merged["examples"] = (merged["examples"] + [f"{prefix}/{e}" if prefix else e for e in entry["examples"]])[:5]
+    result["not_applicable"] = not_applicable
     if not include_ignored:
         result["local_only"] = scope_walk.local_only(root, skip_dirs=crypto_inventory.SKIP_DIRS)
     if exception_block is not None:

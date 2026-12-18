@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from . import scope_walk
-from . import crypto_misuse, finding
+from . import crypto_misuse, finding, limits
 from .inputs import is_link, read_scoped
 
 MAX_BYTES = 512 * 1024
@@ -18,8 +18,8 @@ MAX_LINE = 4000
 MAX_CANDIDATES = 2000
 # A real repository has thousands of files. The first real-use study stopped at 250
 # and never reached the source folders, so the default covers a typical repository.
-MAX_SCAN_FILES = 5000
-MAX_TOTAL_CANDIDATES = 4000
+MAX_SCAN_FILES = limits.SOURCE_FILES
+MAX_TOTAL_CANDIDATES = 50_000
 SCHEMA = "open-security-agent/crypto-inventory@1"
 DIR_SCHEMA = "open-security-agent/crypto-inventory-directory@1"
 DIFF_SCHEMA = "open-security-agent/crypto-inventory-diff@1"
@@ -360,10 +360,9 @@ def inventory(raw, name=None, *, ignore_comments=False):
     return result
 
 
-def inventory_directory(scope, *, max_files=MAX_SCAN_FILES, production_only=False, ignore_comments=False):
+def inventory_directory(scope, *, max_files=None, production_only=False, ignore_comments=False):
     """Scan bounded text files inside a declared directory without following symbolic links."""
-    if not (1 <= max_files <= MAX_SCAN_FILES):
-        raise ValueError(f"max_files must be between 1 and {MAX_SCAN_FILES}")
+    max_files = limits.source_files(max_files)
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
@@ -376,6 +375,7 @@ def inventory_directory(scope, *, max_files=MAX_SCAN_FILES, production_only=Fals
     }
     files_scanned = 0
     total_candidates = 0
+    candidates_truncated = False
     file_reports = []
     runtime_signals = []
     manifest_entries = []
@@ -452,7 +452,8 @@ def inventory_directory(scope, *, max_files=MAX_SCAN_FILES, production_only=Fals
                 continue
             total_candidates += len(report["candidates"])
             if total_candidates > MAX_TOTAL_CANDIDATES:
-                raise ValueError("Too many candidates across directory; narrow the scope")
+                # Counts stay exact; only the per-candidate rows of later files are left out, and the run says so.
+                candidates_truncated = True
             for kind, count in report["by_class"].items():
                 by_class[kind] = by_class.get(kind, 0) + count
             for alg, count in report["by_algorithm"].items():
@@ -470,16 +471,19 @@ def inventory_directory(scope, *, max_files=MAX_SCAN_FILES, production_only=Fals
                 "misuse_signals": signals,
                 "source_sha256": report["source_sha256"],
                 "by_class": report["by_class"],
-                "candidates": report["candidates"],
+                "candidates": [] if total_candidates > MAX_TOTAL_CANDIDATES else report["candidates"],
             })
 
     manifest_hash = hashlib.sha256("\n".join(manifest_entries).encode("utf-8")).hexdigest()
+    limits_reached = ([limits.files_label(max_files)] if skipped["limit-reached"] else []) + (
+        [f"candidate-rows>{MAX_TOTAL_CANDIDATES}"] if candidates_truncated else [])
     return {
         "schema": DIR_SCHEMA,
         "manifest_sha256": manifest_hash,
         "state": "needs-review",
         # False when the file limit stopped the walk: the inventory then covers only part of the scope.
-        "complete": not skipped["limit-reached"],
+        "complete": not limits_reached,
+        "limits_reached": limits_reached,
         "production_only": production_only,
         "ignore_comments": ignore_comments,
         "files_scanned": files_scanned,

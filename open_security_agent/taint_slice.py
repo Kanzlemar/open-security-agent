@@ -12,6 +12,12 @@ JavaScript and TypeScript are read structurally, one file at a time: values take
 `req.body`, `req.query`, `req.params`, `req.headers` and `req.cookies` are followed through local
 assignments into the same sink classes. Calls across files are not followed in JavaScript.
 
+A data sink is judged by the library it belongs to (see `libraries`). A query-builder condition such
+as `.where('id', value)` binds a parameter, so it is a finding only when SQL text is built from
+request data. A document-database query is a finding for MongoDB's `$where`, or for a raw request
+object used as the filter where the project uses a document database. Python's `text.find(x)` is a
+string search. Calls that matched and were ruled out are counted under `not_applicable`.
+
 Nothing is executed and no source line is echoed. Each finding is a review candidate with a
 source locator, a sink locator, and the chain of functions in between.
 """
@@ -22,15 +28,80 @@ import re
 from pathlib import Path
 
 from . import scope_walk
-from . import crypto_inventory, finding
+from . import crypto_inventory, finding, libraries, limits
 from .inputs import is_link, read_scoped
 
 SCHEMA = "open-security-agent/taint-slice@1"
-MAX_FILES = 3000
+MAX_FILES = limits.SOURCE_FILES
 MAX_BYTES = 512 * 1024
 MAX_DEPTH = 4
-MAX_WORK = 40000
-MAX_FINDINGS = 500
+MAX_WORK = 40000          # function analyses allowed per WORK_FILES Python files read
+WORK_FILES = 3000
+MAX_FINDINGS = 2000
+
+
+# ----------------------------------------------------------------------------- data layer
+
+class _DataLayer:
+    """Which data library a sink belongs to, for one run. See `libraries` for the evidence model.
+
+    `nosql()` and `sql_builder()` return the fields to add to a finding, or None when the sink does not
+    apply in that file. What is ruled out is counted with its reason, so the report shows it.
+    """
+
+    def __init__(self, evidence=None, prefix=""):
+        self.evidence = evidence or libraries.Evidence()
+        self.prefix = prefix
+        self.not_applicable = {}
+        self._ruled_out = set()
+        self.js_truncated = False
+
+    def rule_out(self, category, rel, line, reason):
+        if (category, rel, line) in self._ruled_out:
+            return
+        self._ruled_out.add((category, rel, line))
+        entry = self.not_applicable.setdefault(category, {"candidates": 0, "reasons": {}, "examples": []})
+        entry["candidates"] += 1
+        entry["reasons"][reason] = entry["reasons"].get(reason, 0) + 1
+        if len(entry["examples"]) < 5:
+            entry["examples"].append(f"{rel}:{line}")
+
+    def key(self, rel):
+        """The file's path in the evidence, which is kept from the repository root."""
+        return f"{self.prefix}/{rel}" if self.prefix else rel
+
+    def state(self, rel, family):
+        return self.evidence.applies(self.key(rel), family)
+
+    def _decide(self, category, family, rel, line, other):
+        state = self.state(rel, family)
+        imported = self.evidence.file_families.get(self.key(rel), set())
+        if state == "package" and other in imported:
+            self.rule_out(category, rel, line, f"the file imports a {other} library and no {family} one")
+            return None
+        if state == "absent":
+            used = ", ".join((self.evidence.names(other) or self.evidence.names())[:4])
+            self.rule_out(category, rel, line, f"no {family} library in this package (it uses {used})")
+            return None
+        if state == "unidentified":
+            return {"severity": "medium", "confidence": "needs-validation",
+                    "data_layer": {"family": family, "basis": "unidentified", "libraries": []}}
+        return {"data_layer": {"family": family, "basis": state, "libraries": self.evidence.names(family)[:6]}}
+
+    def nosql(self, rel, line, *, mongo_syntax=False):
+        if mongo_syntax:  # `$where` is MongoDB query syntax wherever it appears
+            return {"data_layer": {"family": "document-db", "basis": "mongodb-syntax",
+                                   "libraries": self.evidence.names("document-db")[:6]}}
+        return self._decide("nosql-injection", "document-db", rel, line, "sql")
+
+    def sql_builder(self, rel, line, *, raw=False):
+        if raw:  # whereRaw/havingRaw take SQL text in every query builder
+            return {"data_layer": {"family": "sql", "basis": "raw-sql-method", "libraries": self.evidence.names("sql")[:6]}}
+        return self._decide("sql-injection", "sql", rel, line, "document-db")
+
+
+# The data layer of the current run; replaced by slice_repository.
+_DATA = _DataLayer()
 
 CWE = {
     "sql-injection": "CWE-89", "nosql-injection": "CWE-943", "command-injection": "CWE-78",
@@ -214,10 +285,72 @@ def _sink(call):
         if isinstance(filt, ast.Dict):
             for k, v in zip(filt.keys, filt.values):
                 if isinstance(k, ast.Constant) and k.value == "$where" and v is not None:
-                    return ("nosql-injection", [v], None)
+                    return ("nosql-injection", [v], "mongo-syntax")
         elif not isinstance(filt, ast.Constant):
             return ("nosql-injection", [filt], None)
     return None
+
+
+STRING_METHODS = frozenset({"lower", "upper", "strip", "lstrip", "rstrip", "format", "join", "replace", "decode",
+                            "encode", "title", "casefold", "read", "read_text", "getvalue", "get_text", "text"})
+
+
+def _string_names(tree):
+    """Names a file binds only to text: string literals, f-strings, `str(...)`, string methods, `: str` parameters.
+
+    The reading is per file and ignores order, so a name that is also bound to anything else in the file (a
+    collection, an unannotated parameter, a loop variable) is left out: it may not be text where it is used.
+    """
+    names, other = set(), set()
+
+    def targets(node):
+        return [n.id for n in ast.walk(node) if isinstance(n, ast.Name)]
+
+    def is_text(value):
+        if isinstance(value, ast.JoinedStr) or (isinstance(value, ast.Constant) and isinstance(value.value, (str, bytes))):
+            return True
+        if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Add, ast.Mod)):
+            return is_text(value.left) or is_text(value.right)
+        if isinstance(value, ast.Call):
+            func = value.func
+            return (isinstance(func, ast.Name) and func.id in ("str", "repr", "bytes")) or (
+                isinstance(func, ast.Attribute) and func.attr in STRING_METHODS)
+        return False
+
+    def annotated_text(annotation):
+        return isinstance(annotation, ast.Name) and annotation.id in ("str", "bytes")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            bound = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            (names if is_text(node.value) else other).update(bound)
+            other.update(name for t in node.targets if not isinstance(t, ast.Name) for name in targets(t))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            text = annotated_text(node.annotation) or (node.value is not None and is_text(node.value))
+            (names if text else other).add(node.target.id)
+        elif isinstance(node, ast.arg):
+            (names if annotated_text(node.annotation) else other).add(node.arg)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            other.update(targets(node.target))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            other.update(name for item in node.items if item.optional_vars is not None for name in targets(item.optional_vars))
+        elif isinstance(node, ast.NamedExpr):
+            other.add(node.target.id)
+    return names - other
+
+
+def _is_text_receiver(call, string_names):
+    """True when `x.find(...)` is a search inside text, not a collection query."""
+    receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+    if isinstance(receiver, ast.JoinedStr) or (isinstance(receiver, ast.Constant) and isinstance(receiver.value, (str, bytes))):
+        return True
+    if isinstance(receiver, ast.Name):
+        return receiver.id in string_names
+    if isinstance(receiver, ast.Call):
+        func = receiver.func
+        return (isinstance(func, ast.Name) and func.id in ("str", "repr")) or (
+            isinstance(func, ast.Attribute) and func.attr in STRING_METHODS)
+    return isinstance(receiver, ast.Attribute) and receiver.attr in ("text", "content", "body", "stdout", "stderr")
 
 
 class Tag:
@@ -247,10 +380,12 @@ class _Index:
         self.methods = {}
         self.module_file = {}   # dotted module path -> the repository file that defines it
         self.imports = {}       # calling file -> {alias: dotted module path}
+        self.strings = {}       # file -> names bound to text
 
     def add(self, rel, tree):
         self.module_file[_dotted_module(rel)] = rel
         self.imports[rel] = _import_aliases(rel, tree)
+        self.strings[rel] = _string_names(tree)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.functions.setdefault(node.name, []).append((rel, node))
@@ -293,11 +428,13 @@ class _Index:
 
 
 class _Analyzer:
-    def __init__(self, index):
+    def __init__(self, index, budget=MAX_WORK):
         self.index = index
         self.work = 0
+        self.budget = budget
         self.findings = {}
         self.truncated = False
+        self.findings_truncated = False
 
     # --- entry points -------------------------------------------------------
     def entry(self, rel, func):
@@ -325,7 +462,7 @@ class _Analyzer:
     # --- function body ------------------------------------------------------
     def function(self, rel, func, env, depth, chain):
         self.work += 1
-        if self.work > MAX_WORK:
+        if self.work > self.budget:
             self.truncated = True
             return None
         env = dict(env)
@@ -459,8 +596,19 @@ class _Analyzer:
             category, nodes, safety = sink
             for arg in nodes:
                 tag = self.expr(rel, arg, env, depth, chain)
-                if tag is not None and safety != "parameterized":
-                    self.record(tag, category, rel, node.lineno, chain)
+                if tag is None or safety == "parameterized":
+                    continue
+                extra = None
+                if category == "nosql-injection":
+                    # Request data searched as text (`q.find(x)`, `request.args['a'].find(x)`) is not a query;
+                    # a collection picked by request data (`db[name].find(x)`) still is.
+                    holder = node.func.value if isinstance(node.func, ast.Attribute) else None
+                    text_receiver = receiver is not None and not (
+                        isinstance(holder, ast.Subscript) and self.expr(rel, holder.value, env, depth, chain) is None)
+                    extra = self._document_query(rel, node, text_receiver, mongo_syntax=safety == "mongo-syntax")
+                    if extra is None:
+                        continue
+                self.record(tag, category, rel, node.lineno, chain, extra)
 
         last = name.rsplit(".", 1)[-1]
         if name in SANITIZERS or last in SANITIZERS or last.startswith(("validate", "sanitize", "clean_", "escape")):
@@ -488,13 +636,30 @@ class _Analyzer:
         # Library call or method on untrusted data: the result is treated as derived from its inputs.
         return _merge(receiver, *arg_tags, *kw_tags.values())
 
-    def record(self, tag, category, rel, line, chain):
+    def _document_query(self, rel, node, text_receiver, *, mongo_syntax):
+        """Fields for a document-database finding, or None when the call is not a collection query here."""
+        last = _qual(node.func).rsplit(".", 1)[-1]
+        if last == "find" and not mongo_syntax:
+            # `find` is also the string search. Text receivers, and request data searched as text, are not queries.
+            if text_receiver or _is_text_receiver(node, self.index.strings.get(rel, ())):
+                _DATA.rule_out("nosql-injection", rel, node.lineno, "`find` on text is a string search")
+                return None
+            if _DATA.state(rel, "document-db") == "unidentified":
+                _DATA.rule_out("nosql-injection", rel, node.lineno,
+                               "`find` with no document database library identified in scope")
+                return None
+        return _DATA.nosql(rel, node.lineno, mongo_syntax=mongo_syntax)
+
+    def record(self, tag, category, rel, line, chain, extra=None):
         source_rel, source_line, source_kind = tag.origin
         key = (source_rel, source_line, rel, line, category)
-        if key in self.findings or len(self.findings) >= MAX_FINDINGS:
+        if key in self.findings:
+            return
+        if len(self.findings) >= MAX_FINDINGS:
+            self.findings_truncated = True
             return
         effective = sorted({label for label in tag.sanitizers if _covers(label, category)})
-        self.findings[key] = {
+        item = {
             "category": category,
             "cwe": CWE[category],
             "severity": "review" if effective else ("high" if category != "argument-injection" else "medium"),
@@ -505,6 +670,11 @@ class _Analyzer:
             "chain": list(chain),
             "interprocedural": len(chain) > 1,
         }
+        if extra:
+            if effective:
+                extra = {k: v for k, v in extra.items() if k != "severity"}
+            item.update(extra)
+        self.findings[key] = item
 
 
 def _entry_kind(func):
@@ -550,8 +720,14 @@ JS_ASSIGN = re.compile(
     r"\b(?:const|let|var)\s+(?:(?P<name>[A-Za-z_$][\w$]*)|\{(?P<names>[^}]{1,300})\})"
     r"(?:\s*:\s*[^=;\n]{1,80})?\s*=(?!=)\s*(?P<value>[^;\n]{1,400})")
 JS_SINKS = (
-    ("sql-injection", re.compile(r"\b(?:sequelize|db|knex|connection|pool|client|models\.sequelize)\.(?:query|raw|execute)\s*\(|\.\$queryRawUnsafe\s*\(|\.\$executeRawUnsafe\s*\(")),
-    ("nosql-injection", re.compile(r"\.(?:find|findOne|findOneAndUpdate|findOneAndDelete|updateOne|updateMany|deleteOne|deleteMany|countDocuments|where)\s*\(")),
+    ("sql-injection", re.compile(r"\b(?:sequelize|db|knex|connection|pool|client|models\.sequelize)\.(?:query|raw|execute)\s*\(|\.\$queryRawUnsafe\s*\(|\.\$executeRawUnsafe\s*\("
+                                 r"|\b(?:manager|entityManager|dataSource|queryRunner)\.query\s*\(|\b[Ss]equelize\.literal\s*\(|\bsql\.raw\s*\(")),
+    # A query-builder condition. `.where('id', value)` binds a parameter in every SQL builder; only SQL text built
+    # from request data is a finding, and only where the project uses a SQL library (see _DataLayer).
+    ("sql-builder", re.compile(r"\.(?:where|andWhere|orWhere|whereNot|having|andHaving|orHaving|whereRaw|andWhereRaw|orWhereRaw|havingRaw|orderByRaw|groupByRaw|joinRaw|fromRaw)\s*\(")),
+    # A document-database query. Reported for MongoDB's `$where`, or when the whole request object is the filter
+    # and the project uses a document database.
+    ("nosql-injection", re.compile(r"\.(?:find|findOne|findOneAndUpdate|findOneAndDelete|findOneAndReplace|updateOne|updateMany|deleteOne|deleteMany|replaceOne|countDocuments|where|\$where)\s*\(")),
     ("ldap-injection", re.compile(r"(?:ldap|client|conn|connection)\.(?:search|searchAsync|bind)\s*\(")),
     ("command-injection", re.compile(r"\b(?:child_process\.)?(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\("
                                      r"|\bexeca(?:Command)?\s*\("
@@ -578,6 +754,20 @@ JS_CALL = re.compile(r"(?<![\w$.])(?P<callee>[A-Za-z_$][\w$]*)\s*\(")
 JS_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch", "function", "return", "typeof", "delete", "await", "new"})
 JS_SANITIZER = re.compile(r"\b(?:parseInt|parseFloat|Number|Boolean|encodeURIComponent|escape|validator\.\w+|sanitize\w*|xss|DOMPurify\.sanitize|path\.basename|uuidValidate|Joi\.|z\.|zod)\b")
 JS_PARAMETERIZED = re.compile(r"\b(?:replacements|bind)\s*:")
+JS_RAW_REQUEST = re.compile(r"\s*(?:req|request|ctx\.request|ctx)\.(?:body|query)\s*(?:,|$)")
+JS_CALLBACK = re.compile(r"\s*(?:async\s+)?(?:function\b|\([^()]{0,120}\)\s*=>|[A-Za-z_$][\w$]*\s*=>)")
+JS_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"")
+
+
+def _js_built_sql(expr):
+    """The parts of a JavaScript expression that end up inside SQL text: `${...}` bodies and concatenated operands.
+
+    Returns '' for a plain literal, an identifier or an object: those are bound as parameters by a query builder.
+    """
+    parts = re.findall(r"\$\{([^{}]{1,300})\}", expr)
+    if re.search(r"""['"`]\s*\+|\+\s*['"`]|\.concat\(""", expr):
+        parts.append(JS_STRING.sub(" ", re.sub(r"`[^`]*`", " ", expr)))
+    return " ; ".join(parts)
 
 
 def _balanced_args(text, open_pos):
@@ -759,27 +949,34 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
             if name and re.fullmatch(r"[A-Za-z_$][\w$]*", name):
                 tainted[name] = (origin, sanitized, line)
 
-    def record(category, origin, sanitized, line):
+    def record(category, origin, sanitized, line, extra=None):
         source_rel, source_line, kind = origin
         key = (source_rel, source_line, rel, line, category)
-        if key in seen or len(results) >= MAX_FINDINGS:
+        if key in seen:
+            return
+        if len(results) >= MAX_FINDINGS:
+            _DATA.js_truncated = True
             return
         seen.add(key)
+        extra = dict(extra or {})
+        severity = extra.pop("severity", "high")
         results.append({
             "category": category,
             "cwe": CWE[category],
-            "severity": "review" if sanitized else "high",
+            "severity": "review" if sanitized else severity,
             "sanitized": sanitized,
             "sanitizers": [],
             "source": {"path": source_rel, "line": source_line, "kind": kind},
             "sink": {"path": rel, "line": line},
             "chain": list(chain),
             "interprocedural": len(chain) > 0,
+            **extra,
         })
 
     sink_spans = []
-    for category, pattern in JS_SINKS:
+    for sink_category, pattern in JS_SINKS:
         for match in pattern.finditer(text):
+            category = sink_category
             args = _balanced_args(text, match.end() - 1)
             if args is None:
                 continue
@@ -793,11 +990,18 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
                     continue
             sink_spans.append((match.start(), match.end()))
             line = base_line + text.count("\n", 0, match.start())
+            method = match.group(0).strip(" .(").rsplit(".", 1)[-1]
             is_vm = category == "code-injection" and "vm." in match.group(0)
             target_expr = args if category in ("sql-injection", "nosql-injection", "ldap-injection", "xss") or is_vm else _split_js_args(args)[0]
             if category == "sql-injection" and JS_PARAMETERIZED.search(args):
                 continue
-            hit = _js_taint_in_expr(target_expr, tainted, line)
+            if category == "sql-builder":
+                # A callback (or `new Brackets(qb => ...)`) holds nested conditions, which are matched on their own.
+                if JS_CALLBACK.match(target_expr) or re.match(r"\s*new\s+\w+\s*\(.*=>", target_expr, re.S):
+                    continue
+                if not method.endswith("Raw"):  # a Raw method takes SQL text, so its whole first argument counts
+                    target_expr = _js_built_sql(target_expr)
+            hit = _js_taint_in_expr(target_expr, tainted, line) if target_expr else None
             if hit is None:
                 continue
             origin, sanitized = hit
@@ -805,10 +1009,18 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
                 origin = (rel, origin[1], origin[2])
             if category == "sql-injection" and not re.search(r"`[^`]*\$\{|['\"]\s*\+|\+\s*['\"]|\.concat\(", args):
                 continue
+            extra = None
+            if category == "sql-builder":
+                extra = _DATA.sql_builder(rel, line, raw=method.endswith("Raw"))
+                if extra is None:
+                    continue
+                category = "sql-injection"
             if category == "nosql-injection":
-                is_where = bool(re.search(r"\$where\b", args)) or match.group(0).lstrip(".").startswith("where")
-                is_raw_obj = bool(re.match(r"\s*(?:req|request)\.(?:body|query)\s*(?:,|$)", args))
-                if not (is_where or is_raw_obj):
+                mongo_syntax = method == "$where" or bool(re.search(r"\$where\b", args))
+                if not (mongo_syntax or JS_RAW_REQUEST.match(args)):
+                    continue  # `.where('field', value)` and `.find({field: value})` are not judged here
+                extra = _DATA.nosql(rel, line, mongo_syntax=mongo_syntax)
+                if extra is None:
                     continue
             if category == "xss" and match.group(0).startswith("res."):
                 # res.send(JSON.stringify(...)) is an API response; only an HTML body is a sink.
@@ -816,7 +1028,7 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
                     continue
                 if not re.search(r"`|\+", args):
                     continue
-            record(category, origin, sanitized, line)
+            record(category, origin, sanitized, line, extra)
 
     for pattern in JS_XSS_ASSIGN:
         for match in pattern.finditer(text):
@@ -864,13 +1076,24 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
 
 # ----------------------------------------------------------------------------- driver
 
-def slice_repository(scope, *, max_files=MAX_FILES):
-    """Report source-to-sink flows in a scoped repository without executing it."""
-    if not (1 <= max_files <= MAX_FILES):
-        raise ValueError(f"max_files must be between 1 and {MAX_FILES}")
+def slice_repository(scope, *, max_files=None, libraries_declared=(), evidence=None, prefix=""):
+    """Report source-to-sink flows in a scoped repository without executing it.
+
+    `libraries_declared` names data libraries the owner states the project uses (`mongoose`, or
+    `acme-odm=document-db` for an in-house one), on top of `[stack] libraries` in `.osa.toml` and what the
+    manifests and imports show. `evidence` is a `libraries.Evidence` already filled for a wider scope, used
+    when one part of a repository is read at a time; `prefix` is then the part's path from that wider root.
+    """
+    global _DATA
+    max_files = limits.source_files(max_files)
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
+    shared = evidence is not None
+    if not shared:
+        evidence = libraries.Evidence(libraries.declared_libraries(root, libraries_declared))
+        libraries.read_manifests(root, evidence)
+    _DATA = _DataLayer(evidence, prefix if shared else "")
     index = _Index()
     js_index = {}
     _CP_BINDINGS.clear()
@@ -920,15 +1143,17 @@ def slice_repository(scope, *, max_files=MAX_FILES):
                     skipped["syntax-error"] += 1
                     continue
                 index.add(rel, tree)
+                evidence.python(_DATA.key(rel), tree)
                 python_files.append((rel, tree))
             else:
+                evidence.js(_DATA.key(rel), text)
                 _index_js_functions(rel, text, js_index)
                 _CP_BINDINGS[rel] = _child_process_bindings(text)
                 js_files.append((rel, text))
     js_findings, js_seen = [], set()
     for rel, text in js_files:
         _js_scan_block(text, rel, 1, {}, js_index, 0, (), js_seen, js_findings)
-    analyzer = _Analyzer(index)
+    analyzer = _Analyzer(index, budget=MAX_WORK * max(1, -(-len(python_files) // WORK_FILES)))
     for rel, tree in python_files:
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -941,6 +1166,10 @@ def slice_repository(scope, *, max_files=MAX_FILES):
             if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 analyzer.statement(rel, stmt, {}, 0, ("<module>",), [])
     findings = list(analyzer.findings.values()) + js_findings[:MAX_FINDINGS]
+    findings_truncated = analyzer.findings_truncated or _DATA.js_truncated
+    limits_reached = ([f"analysis-budget>{analyzer.budget}"] if analyzer.truncated else []) + (
+        [limits.files_label(max_files)] if skipped["limit-reached"] else []) + (
+        [f"findings>{MAX_FINDINGS}"] if findings_truncated else [])
     findings.sort(key=lambda f: (f["sanitized"], f["severity"] != "high", f["sink"]["path"], f["sink"]["line"]))
     by_category = {}
     for item in findings:
@@ -948,9 +1177,8 @@ def slice_repository(scope, *, max_files=MAX_FILES):
     return {
         "schema": SCHEMA,
         "manifest_sha256": hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest(),
-        "complete": not (skipped["limit-reached"] or analyzer.truncated),
-        "limits_reached": ([f"analysis-budget>{MAX_WORK}"] if analyzer.truncated else [])
-        + (["files"] if skipped["limit-reached"] else []),
+        "complete": not limits_reached,
+        "limits_reached": limits_reached,
         "analysis_budget_exhausted": analyzer.truncated,
         "files_scanned": files_scanned,
         "files_skipped": {k: v for k, v in skipped.items() if v},
@@ -959,9 +1187,17 @@ def slice_repository(scope, *, max_files=MAX_FILES):
         "unsanitized_count": sum(1 for f in findings if not f["sanitized"]),
         "interprocedural_count": sum(1 for f in findings if f["interprocedural"]),
         "by_category": dict(sorted(by_category.items())),
+        "libraries": evidence.report(),
+        # Sinks that matched and were not reported because the project's data library rules them out.
+        "not_applicable": {category: {"candidates": entry["candidates"], "reasons": dict(sorted(entry["reasons"].items())),
+                                      "examples": entry["examples"]}
+                           for category, entry in sorted(_DATA.not_applicable.items())},
         "findings": findings,
         "basis": "Static source-to-sink slicing. Python (ast) and JavaScript/TypeScript (structural) follow "
                  "assignments, string building and calls into repository functions up to bounded depth. Dynamic "
                  "dispatch, reflection and framework magic are not followed, so absence of a finding is not proof "
-                 "of safety. Each finding is a review candidate.",
+                 "of safety. Data-layer sinks are judged by the library the project uses: a query-builder "
+                 "`.where()` is a finding only when SQL text is built from request data, and a document-database "
+                 "query only where such a database is in use; `not_applicable` counts what that ruled out. "
+                 "Each finding is a review candidate.",
     }

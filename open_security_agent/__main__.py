@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import (
     agent_config, assess, assessment, blackbox, remediation, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
-    final_report, finding, findings_ledger, host_evidence, html_reports, installer, manifests, pqc_readiness,
+    final_report, finding, findings_ledger, host_evidence, html_reports, installer, libraries, limits, manifests, pqc_readiness,
     public_response, route_audit, compose, edge_config, manual_findings, pdf, pdf_reports, secret_scan, sigma_check, skill_audit, soc_fusion, taint_slice, telemetry,
 )
 from .inputs import read_bounded, read_scoped
@@ -159,8 +159,7 @@ def main():
     crypto.add_argument("source", nargs="?", help="relative file path inside --scope; omit to scan the whole scoped directory")
     crypto.add_argument("--scope", type=Path, required=True)
     crypto.add_argument("--format", choices=("json", "cbom"), default="json")
-    crypto.add_argument("--max-files", type=int, default=crypto_inventory.MAX_SCAN_FILES,
-                        help="stop a directory scan after this many text files")
+    crypto.add_argument("--max-files", type=int, help=f"source files to read (default {limits.SOURCE_FILES}, ceiling {limits.SOURCE_FILES_CEILING})")
     crypto.add_argument("--production-only", action="store_true",
                         help="skip test/fixture/doc paths and comment-only matches during directory scan")
     crypto.add_argument("--ignore-comments", action="store_true",
@@ -181,7 +180,7 @@ def main():
     x509.add_argument("--scope", type=Path, required=True)
     disc = commands.add_parser("discover", help="fingerprint stacks, entry points, sinks, and generate a hypothesis task tree")
     disc.add_argument("--scope", type=Path, required=True)
-    disc.add_argument("--max-files", type=int, default=discover.MAX_FILES)
+    disc.add_argument("--max-files", type=int, help=f"source files to read (default {limits.SOURCE_FILES}, ceiling {limits.SOURCE_FILES_CEILING})")
     disc.add_argument("--emit-inventory", action="store_true", help="output an assessment-input@1 JSON inventory")
     disc.add_argument("--revision", default="HEAD")
     disc.add_argument("--mode", choices=tuple(assessment.MODES), default="white-box")
@@ -197,15 +196,21 @@ def main():
     ac.add_argument("--baseline", type=Path, help="earlier agent-config report; lists hooks and servers changed since")
     ra = commands.add_parser("route-audit", help="extract a route table and report neighbour-difference auth gaps")
     ra.add_argument("--scope", type=Path, required=True)
-    ra.add_argument("--max-files", type=int, default=route_audit.MAX_FILES)
+    ra.add_argument("--max-files", type=int, help=f"source files to read (default {limits.SOURCE_FILES}, ceiling {limits.SOURCE_FILES_CEILING})")
     ra.add_argument("--guards", action="append", default=[], metavar="NAME,NAME", help="project authorization helpers to treat as guards, comma separated (also read from `.osa.toml` [route-audit] guards)")
     edg = commands.add_parser("edge-config", help="review nginx edge configuration (real IP trust, TLS, PQ groups, HSTS)")
     edg.add_argument("--scope", type=Path, required=True)
     cmp_ = commands.add_parser("compose", help="review Docker Compose service hardening")
     cmp_.add_argument("--scope", type=Path, required=True)
+    cmp_.add_argument("--local-dev", action="append", default=[], metavar="GLOB,GLOB", help="Compose files that only run on developer machines, as repository-relative globs. Their secret and port findings stay listed at low. Also read from `.osa.toml` [context] local_development")
+    libs = commands.add_parser("libraries", help="identify the data libraries a project uses (manifests, imports, declarations)")
+    libs.add_argument("--scope", type=Path, required=True)
+    libs.add_argument("--max-files", type=int, help=f"source files to read (default {limits.SOURCE_FILES}, ceiling {limits.SOURCE_FILES_CEILING})")
+    libs.add_argument("--libraries", action="append", default=[], metavar="NAME,NAME", help="data libraries the project uses, comma separated; `name=family` for an in-house one (family: document-db, sql, other-datastore). Also read from `.osa.toml` [stack] libraries")
     ts = commands.add_parser("taint-slice", help="trace untrusted input to sensitive sinks across functions, statically")
     ts.add_argument("--scope", type=Path, required=True)
-    ts.add_argument("--max-files", type=int, default=taint_slice.MAX_FILES)
+    ts.add_argument("--max-files", type=int, help=f"source files to read (default {limits.SOURCE_FILES}, ceiling {limits.SOURCE_FILES_CEILING})")
+    ts.add_argument("--libraries", action="append", default=[], metavar="NAME,NAME", help="data libraries the project uses, comma separated; `name=family` for an in-house one (family: document-db, sql, other-datastore). Also read from `.osa.toml` [stack] libraries")
     asm = commands.add_parser("assess", help="run every static analyzer on a repository and write assessment.json plus an HTML findings report")
     asm.add_argument("--scope", type=Path, required=True, help="repository to analyse (read only)")
     asm.add_argument("--out", type=Path, required=True, help="output folder, outside --scope")
@@ -225,6 +230,9 @@ def main():
     asm.add_argument("--max-manifest-files", type=int, help=f"Kubernetes files to read (default {assess.LIMITS['max_manifest_files']})")
     asm.add_argument("--guards", action="append", default=[], metavar="NAME,NAME", help="project authorization helpers to treat as guards, comma separated (also read from `.osa.toml` [route-audit] guards)")
     asm.add_argument("--max-skill-files", type=int, help=f"unique agent skill files to read (default {assess.LIMITS['max_skill_files']})")
+    asm.add_argument("--max-source-files", type=int, help=f"source files each code analyzer reads (default {limits.SOURCE_FILES}, ceiling {limits.SOURCE_FILES_CEILING})")
+    asm.add_argument("--libraries", action="append", default=[], metavar="NAME,NAME", help="data libraries the project uses, comma separated; `name=family` for an in-house one (family: document-db, sql, other-datastore). Also read from `.osa.toml` [stack] libraries")
+    asm.add_argument("--local-dev", action="append", default=[], metavar="GLOB,GLOB", help="Compose files that only run on developer machines, as repository-relative globs. Their secret and port findings stay listed at low. Also read from `.osa.toml` [context] local_development")
     asm.add_argument("--no-pdf", action="store_true", help="skip the PDF copies of the findings report and the plan")
     asm.add_argument("--include-ignored", action="store_true",
                      help="also analyze paths the repository's .gitignore excludes (default: list them as local-only)")
@@ -272,7 +280,7 @@ def main():
     pqc.add_argument("--scope", type=Path, required=True)
     pqc.add_argument("--handshake", action="append", default=[], help="relative normalized handshake-evidence@1 JSON file")
     pqc.add_argument("--x509", action="append", default=[], help="relative normalized x509-evidence@1 JSON file")
-    pqc.add_argument("--max-files", type=int, default=2000)
+    pqc.add_argument("--max-files", type=int, help=f"source files to read (default {limits.SOURCE_FILES}, ceiling {limits.SOURCE_FILES_CEILING})")
     inst = commands.add_parser("install", help="install Open Security Agent plugin files into a project")
     inst.add_argument("--client", choices=installer.SUPPORTED_CLIENTS, default="all")
     inst.add_argument("--project", type=Path, default=Path.cwd())
@@ -400,10 +408,7 @@ def main():
                 args.scope, max_files=args.max_files,
                 production_only=args.production_only, ignore_comments=args.ignore_comments,
             )
-            if not data["complete"]:
-                print(f"Incomplete inventory: stopped after {data['files_scanned']} files, "
-                      f"{data['files_skipped']['limit-reached']} not read. Narrow --scope or raise --max-files.",
-                      file=sys.stderr)
+            _warn_incomplete("inventory", data)
         else:
             data = crypto_inventory.inventory(
                 read_scoped(args.scope, args.source, limit=crypto_inventory.MAX_BYTES),
@@ -425,10 +430,7 @@ def main():
             read_scoped(args.scope, args.pem, limit=crypto_evidence.MAX_PEM_BYTES), args.pem)
     elif args.command == "discover":
         report = discover.discover_repository(args.scope, max_files=args.max_files)
-        if not report["complete"]:
-            print("Incomplete discovery: " + ", ".join(
-                k for k, v in report.get("truncated", {}).items() if v
-            ) + " truncated. Narrow --scope or raise --max-files.", file=sys.stderr)
+        _warn_incomplete("discovery", report)
         data = (discover.to_assessment_inventory(report, revision=args.revision, mode=args.mode)
                 if args.emit_inventory else report)
     elif args.command == "validate-findings":
@@ -444,9 +446,13 @@ def main():
     elif args.command == "edge-config":
         data = edge_config.audit_directory(args.scope)
     elif args.command == "compose":
-        data = compose.audit_directory(args.scope)
+        data = compose.audit_directory(args.scope, local_development=args.local_dev)
+    elif args.command == "libraries":
+        data = libraries.detect(args.scope, libraries=args.libraries, max_files=args.max_files)
+        _warn_incomplete("library inventory", data)
     elif args.command == "route-audit":
         data = route_audit.audit_routes(args.scope, max_files=args.max_files, guards=args.guards)
+        _warn_incomplete("route audit", data)
     elif args.command == "assess":
         scope, out = args.scope.resolve(), args.out.resolve()
         if out == scope or scope in out.parents:
@@ -458,12 +464,13 @@ def main():
                 parser.error("--scanner expects TOOL=FILE")
             exports.append((tool, read_bounded(Path(path))))
         accepted = finding.parse(read_bounded(args.exceptions)) if args.exceptions else None
-        limits = {"max_manifest_files": args.max_manifest_files, "max_skill_file_kb": args.max_skill_file_kb,
-                  "max_skill_files": args.max_skill_files}
+        caps = {"max_manifest_files": args.max_manifest_files, "max_skill_file_kb": args.max_skill_file_kb,
+                "max_skill_files": args.max_skill_files, "max_source_files": args.max_source_files}
         hosts = [host_evidence.load(read_bounded(path)) for path in args.host_evidence]
         common = dict(name=args.name, revision=args.revision, scanner_exports=exports, exceptions=accepted,
-                      as_of=args.as_of, limits=limits, host_reports=hosts, guards=args.guards,
-                      include_ignored=args.include_ignored)
+                      as_of=args.as_of, limits=caps, host_reports=hosts, guards=args.guards,
+                      include_ignored=args.include_ignored, libraries_declared=args.libraries,
+                      local_development=args.local_dev)
         if args.split:
             if args.path_prefix:
                 parser.error("--split already records each part's path; drop --path-prefix")
@@ -480,13 +487,15 @@ def main():
             _write_pdf(out / "remediation-plan.pdf", pdf.from_markdown(plan_text))
         if not report["complete"]:
             print("Incomplete assessment, limits reached: " + "; ".join(report["limits_reached"])
-                  + ". Raise the limit or use --split; fixes in the affected analyzers cannot be confirmed later.",
-                  file=sys.stderr)
+                  + ". Raise the limit that was reached (--max-source-files for `files>N`) or use --split; "
+                  "fixes in the affected analyzers cannot be confirmed later.", file=sys.stderr)
         data = {"assessment": str(out / "assessment.json"), "report": str(out / "findings-report.html"),
                 "plan": str(out / "remediation-plan.md"),
                 **({} if args.no_pdf else {"pdf": [str(out / "findings-report.pdf"), str(out / "remediation-plan.pdf")]}),
                 "target": report["target"],
                 "complete": report["complete"], "limits_reached": report["limits_reached"],
+                "data_libraries": (report.get("stack") or {}).get("families", {}),
+                "not_applicable": {k: v["candidates"] for k, v in (report.get("not_applicable") or {}).items()},
                 "summary": {k: v for k, v in report["summary"].items() if k != "top_files"}}
     elif args.command == "host-evidence":
         inputs = {name: read_bounded(path) for name, path in (("sshd", args.sshd), ("ufw", args.ufw),
@@ -521,9 +530,8 @@ def main():
         _write(args.out, json.dumps(document, indent=2, ensure_ascii=False))
         data = {"manual_findings": str(args.out), **manual_findings.summarize(document)}
     elif args.command == "taint-slice":
-        data = taint_slice.slice_repository(args.scope, max_files=args.max_files)
-        if not data["complete"]:
-            print("Incomplete slice: file limit or analysis budget reached. Narrow --scope.", file=sys.stderr)
+        data = taint_slice.slice_repository(args.scope, max_files=args.max_files, libraries_declared=args.libraries)
+        _warn_incomplete("slice", data)
     elif args.command == "sigma-check":
         if args.rule is None:
             data = sigma_check.validate_sigma_directory(args.scope)
@@ -582,6 +590,15 @@ def main():
         old, new = [audit((catalog.ROOT/"examples"/stage/"pod.json").read_bytes()) for stage in ("before","after")]
         data = {"resource": old["resource"], "changes": [r for r in compare(old,new) if r["outcome"]!="unchanged"]}
     print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def _warn_incomplete(what, report):
+    """Say on stderr which limit stopped an analyzer and how to read the rest."""
+    if report.get("complete", True):
+        return
+    reached = ", ".join(report.get("limits_reached") or []) or "a limit"
+    hint = limits.hint(report)
+    print(f"Incomplete {what}: {reached} reached." + (f" {hint}" if hint else ""), file=sys.stderr)
 
 
 def _write_pdf(path, payload):

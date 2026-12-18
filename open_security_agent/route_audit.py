@@ -15,14 +15,14 @@ import re
 from pathlib import Path
 
 from . import scope_walk
-from . import crypto_inventory, finding
+from . import crypto_inventory, finding, limits, project_config
 from .inputs import is_link, read_scoped
 
 SCHEMA = "open-security-agent/route-audit@1"
-MAX_FILES = 3000
+MAX_FILES = limits.SOURCE_FILES
 MAX_BYTES = 512 * 1024
-MAX_ROUTES = 2000
-MAX_FINDINGS = 400
+MAX_ROUTES = 20_000         # routes listed in the output; all of them are analyzed
+MAX_FINDINGS = 2000
 MUTATING = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 HTTP_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "ALL", "ANY"})
 OBJECT_PARAM = re.compile(r"(?i)(?:^|[_/{:<([-])(id|uuid|guid|pk|slug|key|[a-z]*_?id|[a-z]*(?:id|uid)|user|users|account|accounts|tenant|org|customer|order|invoice|profile|member|document|file|report)(?:$|[}>)\]_/:-])")
@@ -887,15 +887,7 @@ class ProjectGuards:
 
 def declared_guards(root, extra=()):
     """Guard names from --guards plus `[route-audit] guards = [...]` in `.osa.toml` at the scope root."""
-    names = [n.strip() for item in extra for n in str(item).split(",") if n.strip()]
-    config = Path(root) / ".osa.toml"
-    if config.is_file() and not is_link(config):
-        try:
-            import tomllib
-            data = tomllib.loads(config.read_text(encoding="utf-8"))
-            names.extend(str(n) for n in (data.get("route-audit") or {}).get("guards") or [] if str(n).strip())
-        except (OSError, ValueError, UnicodeDecodeError):
-            pass
+    names = project_config.split_names(extra) + project_config.strings(project_config.load(root), "route-audit", "guards")
     return [n for n in dict.fromkeys(names) if re.fullmatch(r"[A-Za-z_$][\w$.]*", n)]
 
 
@@ -1013,18 +1005,17 @@ def _learn(sources, skipped, declared):
     return known, trees
 
 
-def learn_guard_names(scope, *, max_files=MAX_FILES, guards=()):
+def learn_guard_names(scope, *, max_files=None, guards=()):
     """Guard helper names learned across a whole repository, for monorepo parts assessed one by one."""
     root = Path(scope)
-    sources, skipped, _, _ = _collect_sources(root, max_files)
+    sources, skipped, _, _ = _collect_sources(root, limits.source_files(max_files))
     known, _ = _learn(sources, skipped, declared_guards(root, guards))
     return sorted(known.guards)
 
 
-def audit_routes(scope, *, max_files=MAX_FILES, guards=()):
+def audit_routes(scope, *, max_files=None, guards=()):
     """Extract a route table from a scoped repository and report neighbour-difference auth gaps."""
-    if not (1 <= max_files <= MAX_FILES):
-        raise ValueError(f"max_files must be between 1 and {max_files}")
+    max_files = limits.source_files(max_files)
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
@@ -1036,6 +1027,7 @@ def audit_routes(scope, *, max_files=MAX_FILES, guards=()):
 
     # Pass 3: route tables, now that a call to `denyUnlessAdmin(...)` is recognisable as a guard.
     middleware_prefixes = []
+    findings_truncated = False
     for rel, suffix, text in sources:
         if suffix == ".py":
             if rel in trees:
@@ -1048,10 +1040,6 @@ def audit_routes(scope, *, max_files=MAX_FILES, guards=()):
             if re.search(r"(?:^|/)(?:src/)?middleware\.[cm]?[jt]s$", rel):
                 middleware_prefixes.extend(_next_middleware_scope(text, known))
             routes.extend(_js_routes(text, rel, known))
-        if len(routes) > MAX_ROUTES:
-            skipped["limit-reached"] += 1
-            routes = routes[:MAX_ROUTES]
-            break
     for route in routes:
         if route["framework"] == "nextjs" and route["path"] and any(
                 prefix == "/" or route["path"] == prefix or route["path"].startswith(prefix + "/")
@@ -1103,19 +1091,25 @@ def audit_routes(scope, *, max_files=MAX_FILES, guards=()):
                          "and rerun; otherwise confirm the server enforces authorization for this route."),
         })
         if len(findings) >= MAX_FINDINGS:
+            findings_truncated = True
             break
 
     by_framework = {}
     for route in routes:
         by_framework[route["framework"]] = by_framework.get(route["framework"], 0) + 1
     important = sum(1 for f in findings if f["severity"] == "high")
+    limits_reached = ([limits.files_label(max_files)] if skipped["limit-reached"] else []) + (
+        [f"findings>{MAX_FINDINGS}"] if findings_truncated else [])
     return {
         "schema": SCHEMA,
         "manifest_sha256": hashlib.sha256("\n".join(manifest_entries).encode("utf-8")).hexdigest(),
-        "complete": not skipped["limit-reached"],
+        "complete": not limits_reached,
+        "limits_reached": limits_reached,
         "files_scanned": files_scanned,
         "files_skipped": {k: v for k, v in skipped.items() if v},
         "route_count": len(routes),
+        # Every route is analyzed and counted; only the listing below stops at MAX_ROUTES.
+        "listing_truncated": [f"listed-routes>{MAX_ROUTES}"] if len(routes) > MAX_ROUTES else [],
         "by_framework": dict(sorted(by_framework.items())),
         "guarded_route_count": sum(1 for r in routes if r["guards"]),
         "project_guards": {"declared": sorted(known.declared), "learned": known.learned[:200],

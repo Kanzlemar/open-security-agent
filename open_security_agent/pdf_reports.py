@@ -1,6 +1,6 @@
 """PDF versions of the findings and fixes reports, with the same wording as the HTML ones."""
 from . import pdf
-from .html_reports import SEVERITY_RANK, TEXT, _entry, _when
+from .html_reports import SEVERITY_RANK, TEXT, _entry, _when, context_notes, stack_summary
 
 EXTRA = {
     "en": {"local_only": "Local files not analysed (ignored by git)",
@@ -31,9 +31,10 @@ def _location(item):
 def _todo(item, how, lang):
     """Item guidance is written in English; in another language the catalog's translated advice is shown."""
     detail = item.get("detail") or {}
+    notes = "".join(f"[{label}: {text}] " for label, text in context_notes(item, lang))
     if lang != "en" and how:
-        return how
-    return detail.get("guidance") or how or ""
+        return notes + how
+    return notes + (detail.get("guidance") or how or "")
 
 
 def _finding_rows(items, t, lang, limit=MAX_ROWS):
@@ -85,6 +86,12 @@ def findings_pdf(assessment, lang="en"):
             blocks.append(("muted", f"+ {len(assessment['findings']) - MAX_ROWS} (assessment.json)"))
     else:
         blocks.append(("p", t["none"]))
+    stack = stack_summary(assessment, lang)
+    if stack:
+        blocks.append(("h1", t["data_layer_title"]))
+        blocks.extend(("bullet", line) for line in stack)
+        if len(stack) > 1:
+            blocks.append(("muted", t["ruled_out_note"]))
     local = assessment.get("local_only") or {}
     if local.get("count"):
         blocks.append(("h1", f'{x["local_only"]} ({local["count"]})'))
