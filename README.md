@@ -6,12 +6,20 @@
 [![Check](https://github.com/iannini25/open-security-agent/actions/workflows/check.yml/badge.svg)](https://github.com/iannini25/open-security-agent/actions/workflows/check.yml)
 [![Python](https://img.shields.io/pypi/pyversions/open-security-agent?labelColor=0b100d)](https://pypi.org/project/open-security-agent/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-a3e635?labelColor=0b100d)](LICENSE)
+[![Good First Issues](https://img.shields.io/github/issues/iannini25/open-security-agent/good%20first%20issue?color=a3e635&labelColor=0b100d&label=good%20first%20issues)](https://github.com/iannini25/open-security-agent/labels/good%20first%20issue)
+[![Contributors](https://img.shields.io/github/contributors/iannini25/open-security-agent?color=a3e635&labelColor=0b100d)](https://github.com/iannini25/open-security-agent/graphs/contributors)
 
 Open Security Agent helps developers and coding agents review security changes from design through deployment. Start with the rule your software must enforce. Use local reports to decide what needs attention, run your application's tests and leave the release owner a record of what changed and what remains open.
 
 **[Review a production change](docs/production-review.md)** · [Results from three production systems](docs/case-studies/README.md) · [Benchmark methods](docs/validation.md)
 
-**Try it on the sample project.** [Download the repository](https://github.com/iannini25/open-security-agent/archive/refs/heads/main.zip) and extract it. From the project root, run this command with Python 3.11 or later:
+**Try it in 10 seconds (zero install):**
+
+```sh
+uvx open-security-agent@0.19.0 demo
+```
+
+Or run a full assessment on the bundled sample project ([download the repository](https://github.com/iannini25/open-security-agent/archive/refs/heads/main.zip) with Python 3.11+):
 
 ```sh
 python -m open_security_agent assess --scope examples/before --name demo --out ../osa-demo
@@ -186,4 +194,12 @@ For a black-box engagement, `python -m open_security_agent engagement` keeps the
 
 [Reports guide](docs/reports.md) · [Getting started](docs/getting-started.md) · [Engagements](docs/engagement.md) · [Assessment modes](docs/assessment-modes.md) · [Adaptive checklists](docs/adaptive-checklists.md) · [Evidence contract](docs/finding-schema.md) · [Standards coverage](docs/standards-coverage.md) · [Tool catalog](docs/tool-catalog.md) · [Security review of this project](docs/security-review-2026-12.md) · [Comparative review](docs/comparative-review.md)
 
-For contributions, start with one control, one example with evidence and one example where the control should stay quiet. [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md) · [Apache 2.0](LICENSE) · [Attribution](NOTICE)
+For contributions, start with one control, one example with evidence and one example where the control should stay quiet. Browse open [`good first issue`](https://github.com/iannini25/open-security-agent/labels/good%20first%20issue) tasks to jump in quickly. [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/iannini25/open-security-agent/discussions) · [Security reports](SECURITY.md) · [Apache 2.0](LICENSE) · [Attribution](NOTICE)
+
+## Contributors
+
+Thanks to everyone helping build Open Security Agent!
+
+<a href="https://github.com/iannini25/open-security-agent/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=iannini25/open-security-agent" alt="Open Security Agent contributors" />
+</a>
