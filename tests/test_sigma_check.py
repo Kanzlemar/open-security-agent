@@ -25,7 +25,7 @@ condition: selection
 
     def test_yaml_aliases_refused(self):
         raw = b"x: &ref 1\ny: *ref"
-        with self.assertRaisesRegex(ValueError, "(YAML aliases are not accepted|Unsupported YAML syntax)"):
+        with self.assertRaisesRegex(ValueError, "(YAML aliases are not allowed|YAML aliases are not accepted|Unsupported YAML syntax)"):
             sigma_check._parse_rule_documents(raw)
 
     def test_condition_tokens(self):
